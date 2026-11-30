@@ -48,6 +48,7 @@ and exits non-zero on any problem.
 | `write` | `none`: nobody. `signin`: any signed-in person | `none` |
 | `listed` | `true` shows the title and description on the board's index, to everyone | `false` |
 | `expires` | `YYYY-MM-DD`. After that day (UTC) nothing can be added, changed or removed | never |
+| `sandbox` | `true` for a page made elsewhere, served outside the site; see below. Needs `write: none` and no collections | `false` |
 | `collections` | the data the pin stores, below | none |
 
 Unknown or repeated keys are refused. `write: signin` needs at least one
@@ -61,6 +62,58 @@ The four combinations of `read` and `write`:
 | `code` | `none` | A private page, read only |
 | `public` | `signin` | Open to view; sign in to take part |
 | `code` | `signin` | Code to get in; sign in to take part |
+
+## A page made elsewhere
+
+A page that was not written for the board, such as a single file a tool or an
+assistant produced with its script and styles written into it, cannot be an
+ordinary pin. The board runs only the script in a pin's own files, and it
+trusts that script with the standing of every visitor who opens the page. Set
+`sandbox` for such a page instead:
+
+```json
+{ "title": "Timeline", "sandbox": true, "read": "code", "code": "something-long" }
+```
+
+The board serves each file of a sandboxed pin unchanged and tells the browser
+to treat it as belonging to no site. The page may run any script and style
+written into it. It has no sign-in, no cookie and no storage, and it can
+neither read nor change anything on the board. It takes no entries: `write`
+stays `none` and collections are refused.
+
+What follows from that:
+
+- **Each page is one file.** A sandboxed page can load nothing from any
+  address, the board's included: no script, style sheet, image, font or frame,
+  its own or another site's. Write libraries and images into the page. `check`
+  lists what the page's tags and style sheets ask for. It is a help, not a
+  proof: it does not see what a script fetches while it runs.
+- **Pages link to each other in the ordinary way**, behind a code as well. A
+  page cannot show another inside a frame, and a link that opens a new tab
+  does nothing.
+- **The client script is not available**, and the page cannot know who is
+  looking at it.
+- **A page can still save a file it makes**, such as a chart as an image.
+- **The code prompt is the board's own page.** It is shown before a sandboxed
+  page is served, as for any pin behind a code.
+
+What the sandbox does, and what it does not:
+
+- **It keeps the page from acting as the visitor.** Nothing the page does
+  reaches the board with the visitor's sign-in or access, and it can read no
+  reply from the board. This was measured in Chromium; other browsers follow
+  the same rules but were not tried.
+- **It does not keep the page's content from the page's own script.** That
+  script can send what is in the page to another address, by moving the browser
+  there or without any visible sign. A page whose content is private should
+  come from something you trust.
+- **It does not give the page an address of its own.** A sandboxed page is on
+  the board's hostname. Its script can change the path shown in the address
+  bar to another pin's and draw anything there, a copy of the board's code
+  prompt included, and a code typed into such a copy is the page's to send
+  away. Pin only pages whose source you trust not to do that. A board that
+  takes pages from sources it does not trust should give them a hostname of
+  their own.
 
 ## Collections
 
@@ -136,8 +189,8 @@ collapse.
 
 ## The page
 
-The host sends a strict content policy with every reply. A page must work
-within it:
+The host sends a strict content policy with every reply except the files of a
+sandboxed pin. An ordinary pin's page must work within it:
 
 - No inline scripts and no inline styles: no `<script>` with code in it, no
   `onclick=`, no `style=` attribute, no `<style>` block. Use files in `www/`.
@@ -252,7 +305,10 @@ within a second; nothing restarts.
   add `--data DIR`: it also says whether records already collected still fit a
   changed manifest. Tightening a rule under existing records leaves them
   shown but unable to be saved again.
-- **Changing a pin** is replacing its folder. Records are kept; they live in
+- **Changing a pin** is replacing its folder, whole. A pin is served as its
+  folder stands: new files beside the old manifest are served as the old
+  manifest says, which matters most when an ordinary pin becomes a sandboxed
+  one. Records are kept; they live in
   the data directory, not in the folder. Changing `code` ends every visitor's
   access until they enter the new one.
 - **Unpinning** is removing the folder from the apps directory. Its records

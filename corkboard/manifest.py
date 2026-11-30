@@ -21,7 +21,7 @@ MAX_FIELDS = 32
 MAX_TEXT = 4000
 MAX_CHOICES = 100
 
-TOP_KEYS = ("title", "description", "read", "code", "write", "listed", "expires", "collections")
+TOP_KEYS = ("title", "description", "read", "code", "write", "listed", "expires", "sandbox", "collections")
 COLLECTION_KEYS = ("max", "one_per_user", "unique", "parent", "max_per_parent", "unique_in_parent", "fields")
 FIELD_KEYS = {
     "text": ("type", "label", "required", "max", "multiline"),
@@ -198,6 +198,7 @@ def validate(raw):
         "write": _one_of(raw.get("write", "none"), "write", ("none", "signin")),
         "listed": _bool(raw.get("listed", False), "listed"),
         "expires": _date(raw["expires"], "expires") if "expires" in raw else None,
+        "sandbox": _bool(raw.get("sandbox", False), "sandbox"),
         "collections": {},
     }
     if out["read"] == "code":
@@ -216,6 +217,10 @@ def validate(raw):
             raise ManifestError("a collection cannot be named 'state'; the data API uses that word")
         out["collections"][name] = _collection(spec, f"collection {name}")
     _check_parents(out["collections"])
+    if out["sandbox"] and (out["write"] != "none" or out["collections"]):
+        # Such a page is served outside the site, so it has no sign-in to write with.
+        raise ManifestError("sandbox is true, so the pin cannot take entries: "
+                            "leave write as none and declare no collections")
     if out["write"] == "signin" and not out["collections"]:
         raise ManifestError("write is signin, but there is no collection to write to")
     return out

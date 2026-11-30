@@ -62,6 +62,12 @@ def _mark(info):
     return (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
+def tag(info):
+    """A file's ETag. It also tells the server whether the bytes it is about to
+    send are the ones this app was loaded with."""
+    return '"%x-%x"' % (info.st_mtime_ns, info.st_size)
+
+
 def _scan(app_dir):
     """Return (signature, entries, complete) for a folder."""
     try:
@@ -152,8 +158,7 @@ def load(name, app_dir, log, scanned=None):
         elif info.st_size > MAX_FILE_BYTES:
             skipped.append(f"larger than {MAX_FILE_BYTES} bytes: www/{rel}")
         else:
-            etag = '"%x-%x"' % (info.st_mtime_ns, info.st_size)
-            files[rel] = (full, CONTENT_TYPES[extension], etag)
+            files[rel] = (full, CONTENT_TYPES[extension], tag(info))
     for line in skipped[:MAX_SKIP_LINES]:
         log(f"app {name}: not served, {line}")
     if len(skipped) > MAX_SKIP_LINES:
@@ -162,7 +167,8 @@ def load(name, app_dir, log, scanned=None):
         return failed(f"www/ holds more than {MAX_FILES} servable files")
     if "index.html" not in files:
         return failed("www/index.html is missing")
-    log(f"app {name}: loaded, {len(files)} files, read={manifest['read']}, write={manifest['write']}")
+    log(f"app {name}: loaded, {len(files)} files, read={manifest['read']}, write={manifest['write']}"
+        + (", sandboxed" if manifest["sandbox"] else ""))
     return App(name, signature, manifest=manifest, files=files)
 
 
@@ -215,6 +221,13 @@ class Registry:
             with self._lock:
                 self._apps[name] = cached
             return cached
+
+    def expire(self, name):
+        """Look at this app's folder again on the next request for it."""
+        with self._lock:
+            cached = self._apps.get(name)
+            if cached is not None:
+                cached.checked = 0.0
 
     def listed(self):
         """Working apps that ask to appear on the index, ordered by title."""

@@ -42,6 +42,7 @@ Behind an access code:
 | `write` | `none`, `signin` | `none` |
 | `listed` | `true` to appear on the index. This publishes the title and description to everyone, also for a pin behind a code. | `false` |
 | `expires` | a calendar date, `YYYY-MM-DD` | none |
+| `sandbox` | `true` for a page made elsewhere: served unchanged, outside the site | `false` |
 | `collections` | the data a pin stores; see [Writing a pin](docs/writing-a-pin.md) | none |
 
 Unknown and repeated keys are refused, so a misspelt setting fails loudly. A
@@ -202,6 +203,20 @@ pin ships every script and style it uses in its own `www/`.
 `examples/night-poll` is a complete pin using it: three files and about 30 lines
 of script.
 
+## A page made elsewhere
+
+A single file that carries its own script and styles, such as a chart a tool
+or an assistant produced, does not fit those rules, and nobody has read its
+script. A pin with `"sandbox": true` serves such a file unchanged and has the
+browser treat it as belonging to no site: the script in it runs, with no
+sign-in, no cookie, no storage and nothing on the board it can read or change.
+It can load nothing from any address, so each page is one file, and it takes
+no entries. `check` lists what a page's tags ask for that will not load.
+
+The page is still on the board's hostname, and what is in it is not protected
+from its own script. [Writing a pin](docs/writing-a-pin.md) says what the
+sandbox does and does not do.
+
 ## Try sign-in on your own machine
 
 `tools/dev_provider.py` is a pretend provider that listens on this machine only
@@ -240,4 +255,5 @@ Everything described here is built and tested. Sign-in has run against a
 simulated provider and the local pretend one, never against a real provider.
 The client script's behaviour is checked under node against a stand-in for the
 browser (`tests/client_behaviour.mjs`, skipped where node is not installed),
-and was verified in a real browser by hand-driven automation.
+and was verified in a real browser by hand-driven automation. The sandboxed
+kind was checked the same way in Chromium only; other browsers are untried.

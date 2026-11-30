@@ -13,11 +13,121 @@ Exit status 0 means the folder can be pinned as it is.
 import argparse
 import json
 import os
+import re
 import sqlite3
 import sys
+from html.parser import HTMLParser
 
 from . import apps, records
 from .manifest import APP_NAME
+
+MAX_LOAD_LINES = 10
+# Where a tag names something for the browser to fetch as part of the page.
+LOADING_ATTRIBUTES = {
+    "script": ("src", "href", "xlink:href"), "img": ("src", "srcset"), "iframe": ("src",), "embed": ("src",),
+    "audio": ("src",), "video": ("src", "poster"), "source": ("src", "srcset"), "track": ("src",),
+    "object": ("data",), "image": ("href", "xlink:href"), "use": ("href", "xlink:href"),
+}
+LOADING_LINKS = {"stylesheet", "icon", "preload", "modulepreload", "prefetch", "manifest"}
+IN_THE_PAGE = ("data:", "blob:", "about:", "#")
+CSS_ADDRESS = re.compile(r"""url\(\s*['"]?([^'")]*)|@import\s+['"]([^'"]*)""", re.IGNORECASE)
+CSS_NAMESPACE = re.compile(r"@namespace[^;{}]*;?", re.IGNORECASE)  # names a kind of markup; fetches nothing
+SCRIPT_IMPORT = re.compile(r"""\b(?:from|import)\s*\(?\s*['"]([^'"\s]+)['"]""")
+SRCSET_SPLIT = re.compile(r",\s+")
+
+
+class _Loads(HTMLParser):
+    """Collects the addresses a page asks the browser to fetch for it."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.found = []
+        self._unshown = 0  # inside <noscript>, which a page that runs script never shows
+        self._in_style = False
+        self._in_script = False
+
+    def _note(self, address):
+        address = address.strip()
+        if address and not address.lower().startswith(IN_THE_PAGE):
+            self.found.append(address)
+
+    def _css(self, text):
+        # Comments are cut by hand: one pass, however many are left unclosed.
+        first, *later = text.split("/*")
+        kept = [first] + [part[part.index("*/") + 2:] for part in later if "*/" in part]
+        for by_url, by_import in CSS_ADDRESS.findall(CSS_NAMESPACE.sub("", " ".join(kept))):
+            self._note(by_url or by_import)
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "noscript":
+            self._unshown += 1
+        if self._unshown:
+            return
+        given = {}
+        for name, value in attrs:
+            given.setdefault(name, value or "")  # a browser keeps the first of a repeated attribute
+        if tag == "link":
+            wanted = ("href",) if LOADING_LINKS & set(given.get("rel", "").lower().split()) else ()
+        elif tag == "input":
+            wanted = ("src",) if given.get("type", "").lower() == "image" else ()
+        else:
+            wanted = LOADING_ATTRIBUTES.get(tag, ())
+        for name in wanted:
+            value = given.get(name, "")
+            # Each choice in a srcset is an address, then how large it is.
+            choices = [part.split()[0] for part in SRCSET_SPLIT.split(value) if part.split()] if name == "srcset" else [value]
+            for address in choices:
+                self._note(address)
+        self._css(given.get("style", ""))
+        self._in_style = tag == "style"
+        self._in_script = tag == "script"
+
+    def handle_endtag(self, tag):
+        if tag == "noscript" and self._unshown:
+            self._unshown -= 1
+        self._in_style = self._in_script = False
+
+    def handle_data(self, data):
+        if self._unshown:
+            return
+        if self._in_style:
+            self._css(data)
+        elif self._in_script:
+            # A module named by address is fetched; one named by a bare word is not found at all.
+            for address in SCRIPT_IMPORT.findall(data):
+                if "/" in address or address.startswith("."):
+                    self._note(address)
+
+
+def check_loads(files):
+    """Problems for a sandboxed pin: what its pages ask for that will not load.
+
+    A sandboxed page is served outside the site and may load nothing from any
+    host, its own included. This reads the page's tags and style sheets. It is
+    a help, not a proof: what a script fetches while it runs is not seen here.
+    """
+    lines = []
+    for rel in sorted(files):
+        path, content_type, _ = files[rel]
+        if not content_type.startswith("text/html"):
+            continue
+        reader = _Loads()
+        try:
+            with open(path, "rb") as handle:
+                reader.feed(handle.read().decode("utf-8", "replace"))
+            reader.close()
+        except OSError:
+            lines.append(f"www/{rel} could not be read as a page")
+            continue
+        for address in reader.found:
+            lines.append(f"www/{rel} loads {address[:200]!r}")
+    if not lines:
+        return []
+    shown = lines[:MAX_LOAD_LINES]
+    if len(lines) > len(shown):
+        shown.append(f"and {len(lines) - len(shown)} more")
+    return (["a sandboxed page can load nothing from any address; write each of these into the page itself"]
+            + ["  " + line for line in shown])
 
 
 def _stored_records(path):
@@ -93,6 +203,7 @@ def check(folder, data_dir=None, name=None):
         f"read:      {reads}",
         f"write:     {writes}",
         f"listed:    {'yes, title and description shown on the index' if spec['listed'] else 'no'}",
+        f"sandbox:   {'yes, each page runs outside the site with only what is written into it' if spec['sandbox'] else 'no'}",
         f"expires:   {spec['expires'] or 'never'}",
         f"files:     {len(app.files)}, {size} bytes",
     ]
@@ -103,7 +214,7 @@ def check(folder, data_dir=None, name=None):
         if details["parent"]:
             rules.append(f"under {details['parent']}")
         summary.append(f"collection {collection}: {len(details['fields'])} field(s), " + ", ".join(rules))
-    problems = []
+    problems = check_loads(app.files) if spec["sandbox"] else []
     if spec["write"] == "none" and spec["collections"]:
         notes.append("collections are declared but write is none: nobody can add entries")
     if data_dir:

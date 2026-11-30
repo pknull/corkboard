@@ -1,7 +1,9 @@
 """The HTTP side: routing, the index, static files, and the read gate.
 
-Every reply carries the same security headers. Scripts and styles load only
-from this host, pages cannot be framed, and no cross-origin access is offered.
+Every reply carries the security headers. Scripts and styles load only from
+this host, pages cannot be framed, and no cross-origin access is offered. The
+one exception is the files of a sandboxed pin, which may run the script written
+into them because the same header puts them outside this site (SANDBOX_CSP).
 
 Three limits keep one slow or greedy client from holding the host:
 
@@ -31,11 +33,20 @@ from . import gate
 from . import manifest as manifest_module
 from . import signin
 from .accounts import Accounts
-from .apps import Registry
+from .apps import Registry, tag as file_tag
 from .store import Refused, Store
 
 CSP = ("default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; "
        "base-uri 'none'; form-action 'self'")
+# For the files of a sandboxed pin, and for nothing else. One header does both
+# halves: its first directive takes the page out of this site, so the script it
+# then allows has no cookie to send and no reply it can read. The page may use
+# what is written into its own file and may load nothing from any host. The
+# sandbox must never gain allow-same-origin: that would give a page nobody has
+# read the standing of every visitor who opens it.
+SANDBOX_CSP = ("sandbox allow-scripts allow-downloads; "
+               "default-src 'unsafe-inline' 'unsafe-eval' data: blob:; "
+               "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 HTML = "text/html; charset=utf-8"
 PLAIN = "text/plain; charset=utf-8"
 MAX_FORM_BYTES = 1024
@@ -81,13 +92,14 @@ class Reply(Exception):
     "private" (only the visitor's own browser may), or "none".
     """
 
-    def __init__(self, status, body="", content_type=PLAIN, headers=(), cache="none"):
+    def __init__(self, status, body="", content_type=PLAIN, headers=(), cache="none", policy=CSP):
         super().__init__(status)
         self.status = status
         self.body = body.encode("utf-8") if isinstance(body, str) else body
         self.content_type = content_type
         self.headers = list(headers)
         self.cache = cache
+        self.policy = policy
 
     def with_header(self, name, value):
         self.headers.append((name, value))
@@ -206,6 +218,7 @@ class Handler(BaseHTTPRequestHandler):
         self.timeout = self.host.read_deadline
         self._body_read = False
         self._extra_headers = []
+        self._policy = CSP
         self._person = None
         self._person_known = False
         super().setup()
@@ -230,7 +243,7 @@ class Handler(BaseHTTPRequestHandler):
         self._handle("POST")
 
     def end_headers(self):
-        self.send_header("Content-Security-Policy", CSP)
+        self.send_header("Content-Security-Policy", self._policy)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Frame-Options", "DENY")
@@ -305,6 +318,7 @@ class Handler(BaseHTTPRequestHandler):
         # Time allowed to send: a floor, plus what the reply needs at a slow
         # 20 kB/s, so a small reply cannot hold a connection for minutes.
         self.connection.settimeout(min(self.host.write_timeout, 10 + len(reply.body) / 20000))
+        self._policy = reply.policy
         self.send_response(reply.status)
         self.send_header("Content-Type", reply.content_type)
         self.send_header("Content-Length", str(len(reply.body)))
@@ -411,7 +425,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # Routing. Each branch ends by raising a Reply; falling through is a 404.
 
-    def _route(self, method, path):
+    def _route(self, method, path, reloaded=False):
         if not path.startswith("/"):
             return
         if path == "/":
@@ -444,14 +458,26 @@ class Handler(BaseHTTPRequestHandler):
             raise Reply(404, NOT_FOUND, cache=cache)
         file_path, content_type, etag = found
         tag = [("ETag", etag)]
+        # A 304 carries the policy too: a browser applies its headers to the copy it kept.
+        policy = SANDBOX_CSP if app.manifest["sandbox"] else CSP
         if etag in [part.strip() for part in self.headers.get("If-None-Match", "").split(",")]:
-            raise Reply(304, b"", content_type, headers=tag, cache=cache)
+            raise Reply(304, b"", content_type, headers=tag, cache=cache, policy=policy)
         try:
             with open(file_path, "rb") as handle:
+                current = file_tag(os.fstat(handle.fileno()))
                 body = handle.read()
         except OSError:
             raise Reply(404, NOT_FOUND, cache=cache) from None
-        raise Reply(200, body, content_type, headers=tag, cache=cache)
+        if current != etag:
+            # The file changed after the folder was loaded, so these bytes may
+            # belong to another manifest: an ordinary pin replaced by a page
+            # nobody has read must not go out as the ordinary pin's script.
+            # Load the folder again and answer from what it says now.
+            self.host.registry.expire(name)
+            if reloaded:
+                raise Reply(503, "This page is being updated. Try again in a moment.\n")
+            return self._route(method, path, reloaded=True)
+        raise Reply(200, body, content_type, headers=tag, cache=cache, policy=policy)
 
     # The data API. Every reply is JSON and none is cached.
 
