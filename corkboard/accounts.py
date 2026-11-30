@@ -1,4 +1,5 @@
-"""People, their sessions, and which pins they have entered the code for.
+"""People, their sessions, which pins they have entered the code for, and which
+pins an admin has put them on the list of.
 
 One SQLite file for the whole host. It holds a provider's name and id for each
 person and the name the provider gave: no password and no email address.
@@ -42,6 +43,12 @@ CREATE TABLE IF NOT EXISTS grants (
 CREATE TABLE IF NOT EXISTS codes (
     app       TEXT PRIMARY KEY,
     code_hash TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS readers (
+    user_id TEXT NOT NULL,
+    app     TEXT NOT NULL,
+    added   TEXT NOT NULL,
+    PRIMARY KEY (user_id, app)
 );
 """
 
@@ -161,3 +168,41 @@ class Accounts:
                 "ON CONFLICT (user_id, app) DO UPDATE SET code_hash = excluded.code_hash, "
                 "granted = excluded.granted",
                 (user_id, app, code_hash, _stamp(self._clock())))
+
+    # Readers: an admin put this person on this pin's list. Unlike a grant it
+    # depends on no code, and it lasts until an admin takes it back.
+
+    def people(self, limit=500, also=()):
+        """Accounts the host has seen, the most recently signed in first, and
+        after them any of the user ids in `also` that the limit left out."""
+        columns = "id, display_name, provider, provider_id, created, last_seen"
+        rows = self._read(f"SELECT {columns} FROM users ORDER BY last_seen DESC, id LIMIT ?", (limit,))
+        missing = sorted(set(also) - {row[0] for row in rows})[:900]
+        if missing:
+            marks = ",".join("?" * len(missing))
+            rows += self._read(
+                f"SELECT {columns} FROM users WHERE id IN ({marks}) ORDER BY last_seen DESC, id", missing)
+        return [dict(self._person(user_id, name, provider, provider_id), provider=provider,
+                     provider_id=provider_id, created=created, last_seen=seen)
+                for user_id, name, provider, provider_id, created, seen in rows]
+
+    def reads(self, user_id, app):
+        return bool(self._read("SELECT 1 FROM readers WHERE user_id = ? AND app = ?", (user_id, app)))
+
+    def readers(self):
+        """Every (user id, pin) pair on a list."""
+        return set(self._read("SELECT user_id, app FROM readers LIMIT 50000"))
+
+    def share(self, user_id, app):
+        """Put a person on a pin's list. False if the host has never seen them."""
+        with db.transaction(self.path, write=True, schema=SCHEMA) as connection:
+            if connection.execute("SELECT 1 FROM users WHERE id = ?", (user_id,)).fetchone() is None:
+                return False
+            connection.execute(
+                "INSERT INTO readers (user_id, app, added) VALUES (?, ?, ?) "
+                "ON CONFLICT (user_id, app) DO NOTHING", (user_id, app, _stamp(self._clock())))
+        return True
+
+    def unshare(self, user_id, app):
+        with db.transaction(self.path, write=True, schema=SCHEMA) as connection:
+            connection.execute("DELETE FROM readers WHERE user_id = ? AND app = ?", (user_id, app))

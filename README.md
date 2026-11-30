@@ -37,7 +37,7 @@ Behind an access code:
 |---|---|---|
 | `title` | text, required | |
 | `description` | text | empty |
-| `read` | `public`, `code` | `public` |
+| `read` | `public`, `code`, `people` | `public` |
 | `code` | 6 to 128 characters; required when `read` is `code` | |
 | `write` | `none`, `signin` | `none` |
 | `listed` | `true` to appear on the index. This publishes the title and description to everyone, also for a pin behind a code. | `false` |
@@ -57,6 +57,15 @@ servable files of at most 5 MiB each.
 
 Without the code, a pin behind a code serves nothing of its own: every address
 under it returns the same prompt, which does not show the pin's title.
+
+Shared with named people:
+
+```json
+{ "title": "My page", "read": "people" }
+```
+
+Such a pin is read only by signing in, and only by the accounts an admin has
+put on its list; see [People](#people).
 
 ## Run it
 
@@ -141,7 +150,7 @@ python3 -m corkboard --apps DIR --data DIR --config host.json --secrets DIR
 |---|---|
 | `public_url` | The address visitors use, `https://...` with no path. The provider sends people back to `<public_url>/_host/callback/<provider>`; register exactly that with the provider. |
 | `providers` | One entry per provider. For `google` and `discord`, `{"client_id": "..."}`. Any other provider gives all of `label`, `client_id`, `authorize_url`, `token_url`, `userinfo_url`, `scope`, `id_field`, `name_fields`. |
-| `admins` | People who may edit or remove any entry, as `"provider:id"`. |
+| `admins` | People who may edit or remove any entry, read every pin, and keep each pin's list of people, as `"provider:id"`. |
 
 Each provider's client secret is a file, `<secrets>/providers/<name>`, and is
 never in a repository. Without `--config` nobody can sign in, so nothing can be
@@ -159,8 +168,38 @@ to an account by signing in there. That is the same reach the cookie itself
 has; it is worth knowing on a shared computer. Signing out removes, on that
 browser, the access to every pin the account holds.
 
-Changing a pin's code ends every cookie and every account's access to it, for
-good: changing the code back later revives nothing.
+Changing a pin's code ends every cookie and every access an account earned
+with the code, for good: changing the code back later revives nothing. It does
+not touch the pin's list of people (below) or an admin's access.
+
+## People
+
+An admin decides who reads a pin by account at `/_host/people`, which the index
+links for an admin. The page shows every account that has signed in to the
+board, with the provider it came through, against every pin that is not
+public; one click gives or takes back one account's access to one pin.
+
+- Nothing is collected in advance. Someone who should get access signs in once
+  (the pin's own page offers the links), is told they have no access yet, and
+  from then on appears on the page.
+- The list is looked up on every request and leaves nothing in the browser, so
+  taking someone off it holds from their next request.
+- It works for `read: people` and for `read: code` alike. On a pin behind a
+  code, either the code or the list gets someone in, and an account that also
+  knows the code keeps that way in after leaving the list.
+- The list lives in the board's data (`host.db`), not in the pin's folder:
+  replacing or re-pinning a folder leaves it alone, and so does unpinning. A
+  new pin put up under an old name starts with the old name's list, so the
+  page keeps showing the list of a pin that is gone, marked "not pinned", for
+  clearing.
+- Display names are chosen by their owners and can repeat. Each row also shows
+  the provider's id for the account, which is what `admins` names.
+- Admins read every pin without being on a list.
+- A change is accepted only from a page in the board's own origin, by the
+  browser's own statement of where the request came from (`Sec-Fetch-Site`).
+  A sandboxed pin's pages are outside that origin; an ordinary pin's script is
+  inside it, like everything else an ordinary pin can do as its visitor. A
+  browser too old to send that header is refused.
 
 Finishing a sign-in makes the host call the provider, so that step is bounded:
 each returning visit counts once, a visitor gets ten attempts per ten minutes,
@@ -257,3 +296,5 @@ The client script's behaviour is checked under node against a stand-in for the
 browser (`tests/client_behaviour.mjs`, skipped where node is not installed),
 and was verified in a real browser by hand-driven automation. The sandboxed
 kind was checked the same way in Chromium only; other browsers are untried.
+So was the People page: giving and taking back access, and what each of the
+three kinds of visitor sees.

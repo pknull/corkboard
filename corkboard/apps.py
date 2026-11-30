@@ -229,15 +229,19 @@ class Registry:
             if cached is not None:
                 cached.checked = 0.0
 
-    def listed(self):
-        """Working apps that ask to appear on the index, ordered by title."""
+    def _working(self):
+        """Every app that loads, ordered by title."""
         try:
             names = sorted(os.listdir(self.apps_dir))
         except OSError:
             names = []
-        found = []
-        for name in names:
-            app = self.get(name)
-            if app is not None and app.error is None and app.manifest["listed"]:
-                found.append(app)
+        found = [app for app in map(self.get, names) if app is not None and app.error is None]
         return sorted(found, key=lambda app: (app.manifest["title"].lower(), app.name))
+
+    def listed(self):
+        """Working apps that ask to appear on the index, ordered by title."""
+        return [app for app in self._working() if app.manifest["listed"]]
+
+    def closed(self):
+        """Working apps that not everyone may read, ordered by title."""
+        return [app for app in self._working() if app.manifest["read"] != "public"]

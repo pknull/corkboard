@@ -194,7 +194,7 @@ def validate(raw):
     out = {
         "title": _text(raw["title"], "title", 1, 80),
         "description": _text(raw.get("description", ""), "description", 0, 200),
-        "read": _one_of(raw.get("read", "public"), "read", ("public", "code")),
+        "read": _one_of(raw.get("read", "public"), "read", ("public", "code", "people")),
         "write": _one_of(raw.get("write", "none"), "write", ("none", "signin")),
         "listed": _bool(raw.get("listed", False), "listed"),
         "expires": _date(raw["expires"], "expires") if "expires" in raw else None,
@@ -206,7 +206,7 @@ def validate(raw):
             raise ManifestError("read is code, so a code is required")
         out["code"] = _text(raw["code"], "code", 6, 128)
     elif "code" in raw:
-        raise ManifestError("a code is set, but read is public; set read to code or remove it")
+        raise ManifestError(f"a code is set, but read is {out['read']}; set read to code or remove it")
     raw_collections = raw.get("collections", {})
     if not isinstance(raw_collections, dict) or len(raw_collections) > MAX_COLLECTIONS:
         raise ManifestError(f"collections must be an object with at most {MAX_COLLECTIONS} entries")

@@ -50,6 +50,7 @@ SANDBOX_CSP = ("sandbox allow-scripts allow-downloads; "
 HTML = "text/html; charset=utf-8"
 PLAIN = "text/plain; charset=utf-8"
 MAX_FORM_BYTES = 1024
+MAX_PEOPLE = 500
 LENGTH = re.compile(r"[0-9]{1,9}\Z")
 MAX_EXCHANGES = 8
 MAX_JSON_BYTES = 8192
@@ -70,7 +71,7 @@ PAGE = """<!doctype html>
 <link rel="stylesheet" href="/_host/host.css">
 </head>
 <body>
-<main>
+<main{wide}>
 {body}
 </main>
 </body>
@@ -179,20 +180,85 @@ class Host:
         return Store(os.path.join(self.data_dir, app.name, "app.db"), app.manifest)
 
 
-def page(title, body):
-    return PAGE.format(title=html.escape(title), body=body)
+def page(title, body, wide=False):
+    return PAGE.format(title=html.escape(title), body=body, wide=' class="wide"' if wide else "")
+
+
+def signin_links(next_path, providers):
+    """A link per sign-in provider that comes back to next_path, a path of the
+    host's own making."""
+    return " ".join(f'<a href="/_host/login/{key}?next={next_path}">{html.escape(spec["label"])}</a>'
+                    for key, spec in sorted((providers or {}).items()))
 
 
 def prompt_page(name, message="", providers=None):
     if message:
         message = f'<p class="problem">{html.escape(message)}</p>\n'
-    signin_links = ""
-    if providers:
-        links = " ".join(
-            f'<a href="/_host/login/{key}?next=/{name}/">{html.escape(spec["label"])}</a>'
-            for key, spec in sorted(providers.items()))
-        signin_links = f'\n<p class="or">Entered it before on another device? Sign in: {links}</p>'
-    return page("Access code needed", PROMPT.format(name=name, message=message, signin=signin_links))
+    links = signin_links(f"/{name}/", providers)
+    signin_line = f'\n<p class="or">Entered it before, or were given access? Sign in: {links}</p>' if links else ""
+    return page("Access code needed", PROMPT.format(name=name, message=message, signin=signin_line))
+
+
+def signin_page(next_path, providers):
+    links = signin_links(next_path, providers)
+    how = f"<p>Sign in: {links}</p>" if links else "<p>This board has no sign-in set up.</p>"
+    return page("Sign-in needed", "<h1>Sign in to see this page</h1>\n"
+                "<p>It is shared with named people only.</p>\n" + how)
+
+
+def no_access_page(person):
+    return page("No access yet", "<h1>You do not have access to this page yet</h1>\n"
+                f"<p>You are signed in as {html.escape(person['name'])}. Whoever shared this page with "
+                "you can now give that account access; then load the page again.</p>\n"
+                '<p><a href="/">Back to the board</a></p>')
+
+
+def people_page(people, pins, gone, readers, providers, capped):
+    """The admin's page: every account the host has seen against every pin that
+    is not public. Each cell is one small form, so a change is one click and
+    needs no script. `gone` names lists whose pin is not there now (unpinned,
+    broken or made public): they are shown so that they can be cleared."""
+    if not pins and not gone:
+        table = "<p>No pin is restricted, so there is nothing to share yet.</p>"
+    elif not people:
+        table = "<p>Nobody has signed in yet.</p>"
+    else:
+        head = "".join(f'<th scope="col"><a href="/{pin.name}/">{html.escape(pin.manifest["title"])}</a></th>'
+                       for pin in pins)
+        head += "".join(f'<th scope="col">{html.escape(name)} (not pinned)</th>' for name in gone)
+        rows = []
+        for person in people:
+            label = (providers.get(person["provider"]) or {}).get("label", person["provider"])
+            cells = []
+            for name, here in [(pin.name, True) for pin in pins] + [(name, False) for name in gone]:
+                has = (person["id"], name) in readers
+                always = "admin, always" if person["admin"] and here else ""
+                if not has and (always or not here):
+                    cells.append(f"<td>{always}</td>")
+                    continue
+                cells.append(
+                    f'<td>{always}<form method="post" action="/_host/people">'
+                    f'<input type="hidden" name="pin" value="{html.escape(name)}">'
+                    f'<input type="hidden" name="user" value="{html.escape(person["id"])}">'
+                    f'<input type="hidden" name="access" value="{"remove" if has else "give"}">'
+                    + ('<span class="has">&#10003; on the list</span> <button type="submit">Remove</button>'
+                       if has else '<button type="submit">Give access</button>')
+                    + "</form></td>")
+            # Names are chosen by their owners and may repeat: the provider's id
+            # (what "admins" in the host's config names) tells two apart.
+            rows.append(f'<tr><th scope="row">{html.escape(person["name"])}'
+                        f'<span>{html.escape(label)}, id {html.escape(person["provider_id"])}, '
+                        f'first seen {html.escape(person["created"][:10])}, '
+                        f'last signed in {html.escape(person["last_seen"][:10])}</span></th>'
+                        + "".join(cells) + "</tr>")
+        table = (f'<table class="people">\n<tr><th scope="col">Account</th>{head}</tr>\n'
+                 + "\n".join(rows) + "\n</table>")
+    note = "<p>Only the most recently seen accounts are shown.</p>\n" if capped else ""
+    return page("People", "<h1>People</h1>\n"
+                "<p>Everyone who has signed in to this board, against each page that is not public. "
+                "A change takes effect on that person's next request. Someone you want to add "
+                "signs in once first, and then appears here.</p>\n" + note + table
+                + '\n<p><a href="/">Back to the board</a></p>', wide=True)
 
 
 def message_page(title, message):
@@ -200,16 +266,19 @@ def message_page(title, message):
                        '<p><a href="/">Back to the board</a></p>')
 
 
-def index_page(apps):
+LOCKS = {"public": "", "code": " <em>access code needed</em>", "people": " <em>sign-in needed</em>"}
+
+
+def index_page(apps, admin=False):
+    people = '\n<p><a href="/_host/people">People: who can read which page</a></p>' if admin else ""
     if not apps:
-        return page("Corkboard", "<h1>Corkboard</h1>\n<p>Nothing is pinned here.</p>")
+        return page("Corkboard", "<h1>Corkboard</h1>\n<p>Nothing is pinned here.</p>" + people)
     items = []
     for app in apps:
-        lock = " <em>access code needed</em>" if app.manifest["read"] == "code" else ""
         items.append(
-            f'<li><a href="/{app.name}/">{html.escape(app.manifest["title"])}</a>{lock}'
+            f'<li><a href="/{app.name}/">{html.escape(app.manifest["title"])}</a>{LOCKS[app.manifest["read"]]}'
             f'<span>{html.escape(app.manifest["description"])}</span></li>')
-    return page("Corkboard", "<h1>Corkboard</h1>\n<ul class=\"pins\">\n" + "\n".join(items) + "\n</ul>")
+    return page("Corkboard", "<h1>Corkboard</h1>\n<ul class=\"pins\">\n" + "\n".join(items) + "\n</ul>" + people)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -356,13 +425,20 @@ class Handler(BaseHTTPRequestHandler):
         return self._person
 
     def _passes_gate(self, app):
-        """Whether this request may read the pin. A visitor who entered the
-        code while signed in is let through on any device by signing in."""
+        """Whether this request may read the pin. An admin, and anyone an admin
+        put on the pin's list, reads it by being signed in: that is looked up on
+        every request and leaves nothing in the browser, so taking someone off
+        the list holds from their next request. A visitor who entered the code
+        while signed in is let through on any device by signing in."""
         spec = app.manifest
-        if spec["read"] != "code":
+        if spec["read"] == "public":
             return True
-        earned = gate.access_value(self.host.key, app.name, spec["code"])
         me = self._me()
+        if me is not None and (self.host.is_admin(me) or self.host.accounts.reads(me["id"], app.name)):
+            return True
+        if spec["read"] != "code":
+            return False
+        earned = gate.access_value(self.host.key, app.name, spec["code"])
         grants_usable = me is not None
         if grants_usable:
             try:
@@ -391,6 +467,16 @@ class Handler(BaseHTTPRequestHandler):
         parts = urllib.parse.urlsplit(origin)
         here = self.headers.get("Host", "")
         return bool(here) and parts.scheme in ("http", "https") and parts.netloc.lower() == here.lower()
+
+    def _form_from_this_host(self):
+        """Whether a form post was sent by a page of this host. The host's own
+        no-referrer policy makes a browser name the Origin of a form post as
+        "null", so the browser's other statement of where a request came from
+        is taken: Sec-Fetch-Site, which no page's script can set. Only
+        "same-origin" counts; another host of the same site does not. A
+        browser too old to send it is judged by its Origin."""
+        site = self.headers.get("Sec-Fetch-Site")
+        return site == "same-origin" if site is not None else self._from_this_site()
 
     def _query(self):
         """Single-valued query parameters of this request."""
@@ -430,7 +516,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/":
             self._only(method, "GET", "HEAD")
-            raise Reply(200, index_page(self.host.registry.listed()), HTML)
+            me = self._me()
+            raise Reply(200, index_page(self.host.registry.listed(),
+                                        admin=me is not None and self.host.is_admin(me)), HTML)
         if path.startswith("/_host/"):
             self._host_route(method, path[len("/_host/"):])
             return
@@ -449,9 +537,13 @@ class Handler(BaseHTTPRequestHandler):
             raise Reply(308, "", headers=[("Location", f"/{name}/")], cache="public")
         if app.error is not None:
             raise Reply(503, "This page is unavailable.\n")
-        gated = app.manifest["read"] == "code"
+        gated = app.manifest["read"] != "public"
         if not self._passes_gate(app):
-            raise Reply(200, prompt_page(name, providers=self.host.providers), HTML)
+            if app.manifest["read"] == "code":
+                raise Reply(200, prompt_page(name, providers=self.host.providers), HTML)
+            me = self._me()
+            raise Reply(200, signin_page(f"/{name}/", self.host.providers) if me is None
+                        else no_access_page(me), HTML)
         cache = "private" if gated else "public"
         found = app.files.get(rest or "index.html")
         if found is None:
@@ -486,7 +578,11 @@ class Handler(BaseHTTPRequestHandler):
             raise json_reply(503, {"error": "This page is unavailable."})
         spec = app.manifest
         if not self._passes_gate(app):
-            raise json_reply(401, {"error": "This page needs its access code.", "needs": "code"})
+            if spec["read"] == "code":
+                raise json_reply(401, {"error": "This page needs its access code.", "needs": "code"})
+            if self._me() is None:
+                raise json_reply(401, {"error": "Sign in to see this page.", "needs": "signin"})
+            raise json_reply(403, {"error": "You do not have access to this page yet."})
         parts = rest.split("/")
         store = self.host.store(app)
         try:
@@ -565,6 +661,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise Reply(200, handle.read(), ASSETS[rest], cache="public")
         if rest.startswith("enter/"):
             self._enter(method, rest[len("enter/"):])
+        if rest == "people":
+            self._people(method)
+            return
         if rest.startswith("login/"):
             provider = self.host.providers.get(rest[len("login/"):])
             if provider is None:
@@ -643,8 +742,41 @@ class Handler(BaseHTTPRequestHandler):
                                  self.host.secure_cookies)
         raise Reply(303, "", headers=[("Location", f"/{name}/"), ("Set-Cookie", cookie)])
 
-    def _form_value(self, field):
-        """The single value of a form field, or None if absent or repeated."""
+    def _people(self, method):
+        """The admin's page of who reads which pin, and the changes it sends."""
+        self._only(method, "GET", "HEAD", "POST")
+        me = self._me()
+        if me is None and method != "POST":
+            raise Reply(200, signin_page("/_host/people", self.host.providers), HTML)
+        if me is None or not self.host.is_admin(me):
+            return  # as if there were no such page
+        pins = self.host.registry.closed()
+        accounts = self.host.accounts
+        if method != "POST":
+            readers = accounts.readers()
+            # Whoever is on a list stays on the page however many signed in since.
+            people = accounts.people(MAX_PEOPLE, also={user for user, _ in readers})
+            for person in people:
+                person["admin"] = self.host.is_admin(person)
+            gone = sorted({pin for _, pin in readers} - {app.name for app in pins})
+            raise Reply(200, people_page(people, pins, gone, readers, self.host.providers,
+                                         capped=len(people) >= MAX_PEOPLE), HTML)
+        if not self._form_from_this_host():
+            raise Reply(403, "That request did not come from this site.\n")
+        form = self._form("pin", "user", "access")
+        pin, user, access = form["pin"], form["user"], form["access"]
+        refusal = Reply(400, "That is not a change this page offers.\n")
+        if pin is None or user is None or access not in ("give", "remove"):
+            raise refusal
+        if access == "remove":
+            accounts.unshare(user, pin)  # also from the list of a pin that is gone
+        elif pin not in [app.name for app in pins] or not accounts.share(user, pin):
+            raise refusal
+        self.host.log(f"people: {me['id']} {'gave' if access == 'give' else 'took from'} {user} access to {pin}")
+        raise Reply(303, "", headers=[("Location", "/_host/people")])
+
+    def _form(self, *fields):
+        """The single value of each named form field, None where absent or repeated."""
         content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
         if content_type != "application/x-www-form-urlencoded":
             raise Reply(415, "Unsupported content type.\n")
@@ -653,9 +785,11 @@ class Handler(BaseHTTPRequestHandler):
             values = urllib.parse.parse_qs(raw.decode("utf-8"), keep_blank_values=True,
                                            strict_parsing=bool(raw), max_num_fields=4)
         except ValueError:
-            return None
-        found = values.get(field, [])
-        return found[0] if len(found) == 1 else None
+            values = {}
+        return {field: values[field][0] if len(values.get(field, [])) == 1 else None for field in fields}
+
+    def _form_value(self, field):
+        return self._form(field)[field]
 
 
 class Server(ThreadingHTTPServer):

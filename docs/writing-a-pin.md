@@ -43,7 +43,7 @@ and exits non-zero on any problem.
 |---|---|---|
 | `title` | 1 to 80 characters, required | |
 | `description` | up to 200 characters | empty |
-| `read` | `public`: anyone. `code`: anyone who enters the code | `public` |
+| `read` | `public`: anyone. `code`: anyone who enters the code. `people`: only accounts an admin has given access | `public` |
 | `code` | 6 to 128 characters. Required with `read: code`, refused otherwise | |
 | `write` | `none`: nobody. `signin`: any signed-in person | `none` |
 | `listed` | `true` shows the title and description on the board's index, to everyone | `false` |
@@ -54,7 +54,7 @@ and exits non-zero on any problem.
 Unknown or repeated keys are refused. `write: signin` needs at least one
 collection.
 
-The four combinations of `read` and `write`:
+The combinations of `read` and `write`:
 
 | `read` | `write` | What it is |
 |---|---|---|
@@ -62,6 +62,14 @@ The four combinations of `read` and `write`:
 | `code` | `none` | A private page, read only |
 | `public` | `signin` | Open to view; sign in to take part |
 | `code` | `signin` | Code to get in; sign in to take part |
+| `people` | `none` | A private page for named people, read only |
+| `people` | `signin` | Named people only, who may also take part |
+
+A code lets in anyone who has it. `people` lets in one account at a time: the
+board's admin gives and takes back access at `/_host/people`, choosing from the
+accounts that have signed in. A pin behind a code has such a list as well, so a
+person can be let in without being told the code. The list is not part of the
+pin's folder and survives replacing it.
 
 ## A page made elsewhere
 
@@ -309,9 +317,11 @@ within a second; nothing restarts.
   folder stands: new files beside the old manifest are served as the old
   manifest says, which matters most when an ordinary pin becomes a sandboxed
   one. Records are kept; they live in
-  the data directory, not in the folder. Changing `code` ends every visitor's
-  access until they enter the new one.
+  the data directory, not in the folder. Changing `code` ends the access of
+  every visitor who got in by the code, until they enter the new one; people
+  on the pin's list keep theirs.
 - **Unpinning** is removing the folder from the apps directory. Its records
-  stay in `<data>/<name>/app.db` until that is removed too.
+  stay in `<data>/<name>/app.db` until that is removed too, and its list of
+  people stays until an admin clears it at `/_host/people`.
 - A pin that cannot be loaded answers 503 and the reason is in the host's log;
   the other pins are unaffected.
