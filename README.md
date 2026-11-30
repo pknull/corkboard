@@ -186,8 +186,8 @@ host.onState((state) => {
 
 | Call | Gives |
 |---|---|
-| `host.onState(fn)` | Calls `fn` now and after every change; refreshes every 30 s while the page is visible |
-| `host.form(collection, {record, parent, submitLabel})` | A form built from the manifest's fields. With `record` it edits, without it creates. The same element comes back on each redraw, so typing is not lost |
+| `host.onState(fn)` | Calls `fn` now and whenever the state changes; asks the host again every 30 s while the page is visible |
+| `host.form(collection, {record, parent, submitLabel, defaults, fixed})` | A form built from the manifest's fields. With `record` it edits, without it creates. The same element comes back on each redraw, so typing is not lost |
 | `host.removeButton(collection, record, label)` | A button that asks once more, then removes |
 | `host.signInPrompt(text)` | Links to each configured provider |
 | `host.signOutButton(label)` | Signs out and reloads |
@@ -238,6 +238,6 @@ to adjust.
 
 Everything described here is built and tested. Sign-in has run against a
 simulated provider and the local pretend one, never against a real provider.
-The client script's behaviour was verified in a real browser by hand-driven
-automation; the test suite checks only that it parses and builds no markup
-from data.
+The client script's behaviour is checked under node against a stand-in for the
+browser (`tests/client_behaviour.mjs`, skipped where node is not installed),
+and was verified in a real browser by hand-driven automation.

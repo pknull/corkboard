@@ -325,6 +325,12 @@ class RefusalTests(SignInCase):
             self.assertEqual(headers["location"], "/", bad)
         self.assertEqual(self.sign_in({"id": "1", "username": "x"}, next_path="/board/")[1]["location"], "/board/")
 
+    def test_the_way_back_keeps_the_part_after_the_hash(self):
+        # The client script sends the address in view, its "#" part included,
+        # so a visitor returns to the very page they left.
+        back = "/board/#/2026-12-06"
+        self.assertEqual(self.sign_in({"id": "1", "username": "x"}, next_path=back)[1]["location"], back)
+
     def test_unknown_providers_and_methods(self):
         self.assertEqual(self.get("/_host/login/nope")[0], 404)
         self.assertEqual(self.get("/_host/callback/nope?code=x&state=y")[0], 404)

@@ -184,22 +184,26 @@ and each record: `id`, `data` (one entry per field), `owner`, `owner_name`,
 
 | Call | Gives |
 |---|---|
-| `host.onState(fn)` | calls `fn(state)` now and after every change, and every 30 s while the page is visible |
-| `host.form(collection, {record, parent, submitLabel})` | a `<form>` built from the fields. With `record` it edits that record; without, it adds one (under `parent`, for a child collection). Asking again returns the same element, so redrawing does not lose what is being typed |
+| `host.onState(fn)` | calls `fn(state)` now and whenever the state changes. The host is asked again after every change made here and every 30 s while the page is visible; `fn` is not called when the answer is the same |
+| `host.form(collection, {record, parent, submitLabel, defaults, fixed})` | a `<form>` built from the fields. With `record` it edits that record; without, it adds one (under `parent`, for a child collection). Asking again returns the same element, so redrawing does not lose what is being typed. `defaults` gives a new entry's form its starting values, as `{field: value}`. `fixed` gives values the page decides, as `{field: value}`: each is set on every call and sent with the rest, and its field is left out of the form |
 | `host.removeButton(collection, record, label)` | a button that asks once more, then removes: the first click changes its wording to "Really remove?" for four seconds, and a second click within that time removes |
-| `host.signInPrompt(text)` | a paragraph of links, one per provider |
+| `host.signInPrompt(text)` | a paragraph of links, one per provider. Signing in comes back to the address in view, its `#` part included |
 | `host.signOutButton(label)` | a button that signs out and reloads. On a pin behind a code the visitor then sees the code prompt again: signing out also ends that browser's access to the pins the account holds |
 | `host.create(collection, data, parent)`, `host.edit(collection, id, data)`, `host.remove(collection, id)`, `host.refresh()` | the same operations as promises; a refusal rejects with an `Error` whose `message` is fit to show |
 | `host.node(tag, text, attributes)` | an element whose content is set as text. `text` may be left out; `attributes` is an object of HTML attribute names, such as `{class: "veg", href: "..."}` |
 
 Generated elements carry classes for styling: `cb-form`, `cb-field`,
 `cb-text`, `cb-bool` (one per field type), `cb-problem`, `cb-remove`,
-`cb-signin`, `cb-provider`, `cb-signout`.
+`cb-signin`, `cb-provider`, `cb-signout`. Each control in a form carries its
+field's name, so `form.elements.namedItem("date")` finds it.
 
 ### Rules for the page's script
 
 - Draw from `state` in the `onState` callback and nowhere else; it is called
-  again whenever anything changes.
+  again whenever anything changes. Redraw by putting the same forms back: the
+  field somebody is typing in keeps its text and the cursor.
+- `onState` is not a clock. A page whose wording depends on the time of day
+  keeps a timer of its own and redraws from `host.state`.
 - Put visitor-supplied values on the page as text: `textContent`, or
   `host.node`. Never `innerHTML`. The client itself never builds markup from
   data, so a page that follows this cannot be made to show a visitor's input

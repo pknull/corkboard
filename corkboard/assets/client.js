@@ -13,6 +13,7 @@ const forms = new Map();
 const POLL_MS = 30000;
 
 let current = null;
+let delivered = null; // the state last handed to the listeners, as text
 let latest = 0;
 let timer = null;
 
@@ -53,17 +54,44 @@ async function call(method, path, body) {
   return data;
 }
 
-async function refresh() {
-  const mine = ++latest;
-  const state = await call("GET", "/state");
-  if (mine !== latest) return current; // a newer request is already on its way
-  current = state;
+// Hand the state to the page. A page redraws by putting its forms back in
+// place, and a field that is moved loses the cursor, so the field in use is
+// given it back afterwards, unless the page put the cursor somewhere itself.
+function deliver(state) {
+  const active = document.activeElement;
+  let span = [];
+  try {
+    span = [active.selectionStart, active.selectionEnd];
+  } catch (problem) { /* some kinds of field refuse to say */ }
   for (const listener of listeners) {
     try {
       listener(state);
     } catch (problem) {
       console.error(problem);
     }
+  }
+  const lost = !document.activeElement || document.activeElement === document.body;
+  if (active && active !== document.body && lost && active.isConnected) {
+    active.focus({ preventScroll: true });
+    if (typeof span[0] === "number") {
+      try {
+        active.setSelectionRange(span[0], span[1]);
+      } catch (problem) { /* not a field that keeps a place */ }
+    }
+  }
+}
+
+// Ask the host for the state. The listeners hear of it only if it differs
+// from what they were last given, so a page is not redrawn for nothing.
+async function refresh() {
+  const mine = ++latest;
+  const state = await call("GET", "/state");
+  if (mine !== latest) return current; // a newer request is already on its way
+  const text = JSON.stringify(state);
+  current = state;
+  if (text !== delivered) {
+    delivered = text;
+    deliver(state);
   }
   return state;
 }
@@ -116,14 +144,19 @@ function read(input, spec) {
 // A form for one collection, built from the pin's manifest. Asking again for
 // the same form returns the same element, so a redraw of the page does not
 // wipe what somebody is half-way through typing.
+//
+// `defaults` are starting values for a new entry. `fixed` are values the page
+// decides: each is set on every call, sent with the rest, and its field is left
+// out of the form.
 function form(collection, options) {
-  const { record = null, parent = null, submitLabel = null } = options || {};
+  const { record = null, parent = null, submitLabel = null, defaults = null, fixed = null } = options || {};
   const key = `${collection}|${record ? record.id : "new"}|${parent || ""}`;
   const fields = current.app.collections[collection].fields;
   let entry = forms.get(key);
   if (!entry) {
     const element = node("form", null, { class: "cb-form", novalidate: false });
     const inputs = {};
+    const rows = {};
     for (const [name, spec] of Object.entries(fields)) {
       const id = `cb-${key.replace(/[^a-z0-9]/gi, "-")}-${name}`;
       const input = control(name, spec, id);
@@ -134,11 +167,12 @@ function form(collection, options) {
       input.addEventListener("input", () => { entry.dirty = true; });
       element.append(row);
       inputs[name] = input;
+      rows[name] = row;
     }
     const problem = node("p", "", { class: "cb-problem", role: "alert" });
     const submit = node("button", "", { type: "submit" });
     element.append(problem, submit);
-    entry = { element, inputs, problem, submit, dirty: false, shown: undefined };
+    entry = { element, inputs, rows, problem, submit, dirty: false, shown: undefined, held: "" };
     forms.set(key, entry);
     element.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -164,8 +198,16 @@ function form(collection, options) {
   entry.submit.textContent = submitLabel || (record ? "Save" : "Add");
   const stamp = record ? record.updated : "new";
   if (!entry.dirty && entry.shown !== stamp) {
-    for (const [name, spec] of Object.entries(fields)) fill(entry.inputs[name], spec, record ? record.data[name] : null);
+    const start = record ? record.data : (defaults || {});
+    for (const [name, spec] of Object.entries(fields)) fill(entry.inputs[name], spec, Object.hasOwn(start, name) ? start[name] : null);
     entry.shown = stamp;
+  }
+  const held = Object.keys(fields).filter((name) => fixed && Object.hasOwn(fixed, name));
+  for (const name of held) fill(entry.inputs[name], fields[name], fixed[name]);
+  if (entry.held !== held.join("|")) { // only when the set changes: moving a field takes the cursor out of it
+    entry.held = held.join("|");
+    const shown = Object.keys(fields).filter((name) => !held.includes(name)).map((name) => entry.rows[name]);
+    entry.element.replaceChildren(...shown, entry.problem, entry.submit);
   }
   return entry.element;
 }
@@ -194,6 +236,14 @@ function removeButton(collection, record, label) {
   return button;
 }
 
+// Where signing in should come back to: the address in view, with its "#"
+// part, when the host will take it (short, plain characters), and otherwise
+// the pin itself.
+function here() {
+  const full = location.pathname + location.search + location.hash;
+  return full.length <= 200 && /^[\x21-\x5b\x5d-\x7e]+$/.test(full) ? full : location.pathname;
+}
+
 // What to show somebody who is not signed in.
 function signInPrompt(text) {
   const box = node("p", null, { class: "cb-signin" });
@@ -204,7 +254,7 @@ function signInPrompt(text) {
   }
   box.append(node("span", text || "Sign in to take part: "));
   for (const provider of providers) {
-    const href = `/_host/login/${provider.name}?next=${encodeURIComponent(location.pathname)}`;
+    const href = `/_host/login/${provider.name}?next=${encodeURIComponent(here())}`;
     box.append(node("a", provider.label, { href, class: "cb-provider" }), " ");
   }
   return box;
