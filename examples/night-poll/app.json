@@ -1,0 +1,20 @@
+{
+  "title": "Which night for the next session?",
+  "description": "A poll behind a code: sign in to answer, one answer each",
+  "read": "code",
+  "code": "example-code",
+  "write": "signin",
+  "listed": true,
+  "collections": {
+    "answers": {
+      "max": 30,
+      "one_per_user": true,
+      "fields": {
+        "fri":  {"type": "bool", "label": "Friday"},
+        "sat":  {"type": "bool", "label": "Saturday"},
+        "sun":  {"type": "bool", "label": "Sunday"},
+        "note": {"type": "text", "max": 200, "label": "Anything else?"}
+      }
+    }
+  }
+}

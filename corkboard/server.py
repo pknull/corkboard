@@ -1,0 +1,708 @@
+"""The HTTP side: routing, the index, static files, and the read gate.
+
+Every reply carries the same security headers. Scripts and styles load only
+from this host, pages cannot be framed, and no cross-origin access is offered.
+
+Three limits keep one slow or greedy client from holding the host:
+
+- a ceiling on simultaneous connections, with new ones dropped while it is hit;
+- a deadline for a whole request to arrive, enforced by one watchdog thread,
+  so a client cannot stay connected by sending a byte now and then;
+- no waiting on a request body the host is not going to use. The reply goes
+  out first and the unread body is discarded briefly afterwards.
+
+A client that reads a large reply slowly can still occupy a connection until
+the write timeout. Limiting that per visitor is the proxy's job.
+"""
+
+import html
+import json
+import os
+import re
+import socket
+import sys
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from . import db
+from . import gate
+from . import manifest as manifest_module
+from . import signin
+from .accounts import Accounts
+from .apps import Registry
+from .store import Refused, Store
+
+CSP = ("default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; "
+       "base-uri 'none'; form-action 'self'")
+HTML = "text/html; charset=utf-8"
+PLAIN = "text/plain; charset=utf-8"
+MAX_FORM_BYTES = 1024
+LENGTH = re.compile(r"[0-9]{1,9}\Z")
+MAX_EXCHANGES = 8
+MAX_JSON_BYTES = 8192
+JSON = "application/json"
+MAX_LINGER_BYTES = 64 * 1024
+LINGER_SECONDS = 1.0
+ASSETS = {"host.css": "text/css; charset=utf-8", "client.js": "text/javascript; charset=utf-8"}
+ASSET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+CACHE = {"public": "no-cache", "private": "private, no-cache", "none": "no-store"}
+
+PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{title}</title>
+<link rel="stylesheet" href="/_host/host.css">
+</head>
+<body>
+<main>
+{body}
+</main>
+</body>
+</html>
+"""
+
+PROMPT = """<h1>Access code needed</h1>
+{message}<form method="post" action="/_host/enter/{name}">
+<label for="code">Access code</label>
+<input id="code" name="code" type="password" autocomplete="off" required autofocus>
+<button type="submit">Enter</button>
+</form>{signin}"""
+
+
+class Reply(Exception):
+    """Raised anywhere in routing to answer the request.
+
+    cache: "public" (any cache may keep it, but must ask again each time),
+    "private" (only the visitor's own browser may), or "none".
+    """
+
+    def __init__(self, status, body="", content_type=PLAIN, headers=(), cache="none"):
+        super().__init__(status)
+        self.status = status
+        self.body = body.encode("utf-8") if isinstance(body, str) else body
+        self.content_type = content_type
+        self.headers = list(headers)
+        self.cache = cache
+
+    def with_header(self, name, value):
+        self.headers.append((name, value))
+        return self
+
+
+NOT_FOUND = "Not found.\n"
+
+
+def json_reply(status, payload):
+    return Reply(status, json.dumps(payload, ensure_ascii=False, separators=(",", ":")), JSON)
+
+
+def printable(text, limit=400):
+    """Text made safe for a log line: no control or non-ASCII characters."""
+    return "".join(ch if 32 <= ord(ch) < 127 else "?" for ch in str(text)[:limit])
+
+
+class Host:
+    """Everything the handler needs that outlives one request."""
+
+    def __init__(self, apps_dir, data_dir, check_interval=1.0, secure_cookies=True,
+                 behind_proxy=False, log=None, read_deadline=10.0, write_timeout=120.0,
+                 max_connections=48, config=None):
+        sink = log or (lambda line: print(line, file=sys.stderr, flush=True))
+        self.log = lambda line: sink(printable(line))
+        self.registry = Registry(apps_dir, check_interval=check_interval, log=self.log)
+        self.key = gate.load_key(data_dir)
+        self.attempts = gate.Attempts()
+        self.secure_cookies = secure_cookies
+        self.behind_proxy = behind_proxy
+        self.read_deadline = read_deadline
+        self.write_timeout = write_timeout
+        self.max_connections = max_connections
+        self.data_dir = data_dir
+        config = config or {"public_url": None, "admins": [], "providers": {}}
+        self.public_url = config["public_url"]
+        self.providers = config["providers"]
+        self.accounts = Accounts(os.path.join(data_dir, "host.db"), admins=config["admins"])
+        # Who is asking: a function from the request handler to a person
+        # ({"id", "name", "admin"}) or None. Replaceable, which the tests use.
+        self.identify = self._identify
+        self.admins = frozenset()  # extra admins by user id
+        # Finishing a sign-in makes the host call the provider. Three bounds
+        # keep that from being turned against the provider or this host: each
+        # visitor may try only so often, each returning visit counts once, and
+        # only a few such calls run at a time.
+        self.signin_attempts = gate.Attempts(limit=10, window=600, overall_limit=10 ** 9)
+        self.exchanges = threading.BoundedSemaphore(MAX_EXCHANGES)
+        self._used_states = {}
+        self._used_states_lock = threading.Lock()
+
+    def claim_state(self, state):
+        """True the first time a sign-in's state value is seen, False after."""
+        now = time.monotonic()
+        with self._used_states_lock:
+            if len(self._used_states) > 20000:
+                for key in [key for key, until in self._used_states.items() if until <= now]:
+                    del self._used_states[key]
+            if self._used_states.get(state, 0) > now:
+                return False
+            self._used_states[state] = now + signin.LOGIN_SECONDS + 60
+            return True
+
+    def _identify(self, handler):
+        cookies = handler.headers.get_all("Cookie") or []
+        for token in gate.cookie_values(cookies, signin.SESSION_COOKIE)[:2]:
+            person = self.accounts.session_user(token)
+            if person is not None:
+                return person
+        return None
+
+    def is_admin(self, person):
+        return bool(person.get("admin")) or person["id"] in self.admins
+
+    def store(self, app):
+        return Store(os.path.join(self.data_dir, app.name, "app.db"), app.manifest)
+
+
+def page(title, body):
+    return PAGE.format(title=html.escape(title), body=body)
+
+
+def prompt_page(name, message="", providers=None):
+    if message:
+        message = f'<p class="problem">{html.escape(message)}</p>\n'
+    signin_links = ""
+    if providers:
+        links = " ".join(
+            f'<a href="/_host/login/{key}?next=/{name}/">{html.escape(spec["label"])}</a>'
+            for key, spec in sorted(providers.items()))
+        signin_links = f'\n<p class="or">Entered it before on another device? Sign in: {links}</p>'
+    return page("Access code needed", PROMPT.format(name=name, message=message, signin=signin_links))
+
+
+def message_page(title, message):
+    return page(title, f'<h1>{html.escape(title)}</h1>\n<p>{html.escape(message)}</p>\n'
+                       '<p><a href="/">Back to the board</a></p>')
+
+
+def index_page(apps):
+    if not apps:
+        return page("Corkboard", "<h1>Corkboard</h1>\n<p>Nothing is pinned here.</p>")
+    items = []
+    for app in apps:
+        lock = " <em>access code needed</em>" if app.manifest["read"] == "code" else ""
+        items.append(
+            f'<li><a href="/{app.name}/">{html.escape(app.manifest["title"])}</a>{lock}'
+            f'<span>{html.escape(app.manifest["description"])}</span></li>')
+    return page("Corkboard", "<h1>Corkboard</h1>\n<ul class=\"pins\">\n" + "\n".join(items) + "\n</ul>")
+
+
+class Handler(BaseHTTPRequestHandler):
+    def setup(self):
+        self.host = self.server.host
+        self.timeout = self.host.read_deadline
+        self._body_read = False
+        self._extra_headers = []
+        self._person = None
+        self._person_known = False
+        super().setup()
+
+    def version_string(self):
+        return "corkboard"
+
+    def __getattr__(self, name):
+        # Any verb without a method of its own still reaches the router,
+        # which answers 405 with the usual headers.
+        if name.startswith("do_"):
+            return lambda: self._handle(name[3:])
+        raise AttributeError(name)
+
+    def do_GET(self):
+        self._handle("GET")
+
+    def do_HEAD(self):
+        self._handle("HEAD")
+
+    def do_POST(self):
+        self._handle("POST")
+
+    def end_headers(self):
+        self.send_header("Content-Security-Policy", CSP)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "DENY")
+        super().end_headers()
+
+    def log_message(self, format, *args):
+        pass  # one line per request is written by _handle and send_error
+
+    def send_error(self, code, message=None, explain=None):
+        # The base class calls this for requests it cannot parse.
+        self.host.log(f"{self.client_address[0]} unparseable request {code}")
+        try:
+            self._send(Reply(code, "Bad request.\n"), "GET")
+        except OSError:
+            pass
+
+    def _client(self):
+        """The visitor's address. Behind a proxy: the last entry of the last
+        X-Forwarded-For line, which is the one the proxy itself added."""
+        if self.host.behind_proxy:
+            lines = self.headers.get_all("X-Forwarded-For") or []
+            if lines:
+                last = lines[-1].rsplit(",", 1)[-1].strip()
+                if last:
+                    return last
+        return self.client_address[0]
+
+    def _path(self):
+        return self.path.split("?", 1)[0].split("#", 1)[0]
+
+    def _declared_length(self):
+        """Content-Length as a number, or None if absent or not plain digits."""
+        value = self.headers.get("Content-Length", "")
+        return int(value) if LENGTH.match(value) else None
+
+    def _unread_body(self):
+        headers = getattr(self, "headers", None)
+        if headers is None or self._body_read:
+            return False
+        if headers.get("Transfer-Encoding") or headers.get("Content-Length") is None:
+            return bool(headers.get("Transfer-Encoding"))
+        return self._declared_length() != 0
+
+    def _read_body(self, limit, too_large, no_length):
+        """Read a declared body of at most `limit` bytes. The request deadline
+        covers the wait for it, and nothing else in the request."""
+        if self.headers.get("Transfer-Encoding"):
+            raise Reply(400, "Bad request.\n")
+        length = self._declared_length()
+        if length is None:
+            raise no_length
+        if length > limit:
+            raise too_large
+        self.server.start_reading(self.connection)
+        try:
+            raw = self.rfile.read(length)
+        except OSError:
+            raw = b""
+        finally:
+            self.server.done_reading(self.connection)
+        self._body_read = True
+        if len(raw) != length:  # it stalled or stopped short
+            raise Reply(408, "The request did not arrive in time.\n")
+        return raw
+
+    def _send(self, reply, method):
+        # Every request before HTTP/1.0 is answered as HTTP/1.0: a reply
+        # without a status line could carry none of our headers.
+        if self.request_version == "HTTP/0.9":
+            self.request_version = "HTTP/1.0"
+        self.server.done_reading(self.connection)
+        # Time allowed to send: a floor, plus what the reply needs at a slow
+        # 20 kB/s, so a small reply cannot hold a connection for minutes.
+        self.connection.settimeout(min(self.host.write_timeout, 10 + len(reply.body) / 20000))
+        self.send_response(reply.status)
+        self.send_header("Content-Type", reply.content_type)
+        self.send_header("Content-Length", str(len(reply.body)))
+        self.send_header("Cache-Control", CACHE[reply.cache])
+        for name, value in reply.headers + self._extra_headers:
+            self.send_header(name, value)
+        self.end_headers()
+        if method != "HEAD" and reply.status != 304:
+            self.wfile.write(reply.body)
+        if self._unread_body():
+            self._linger()
+
+    def _linger(self):
+        """Close our side, then discard what the client is still sending for a
+        moment, so that closing does not reset the connection and lose the reply."""
+        try:
+            self.wfile.flush()
+            self.connection.shutdown(socket.SHUT_WR)
+            self.connection.settimeout(LINGER_SECONDS)
+            until = time.monotonic() + LINGER_SECONDS
+            seen = 0
+            while seen < MAX_LINGER_BYTES and time.monotonic() < until:
+                chunk = self.connection.recv(65536)
+                if not chunk:
+                    break
+                seen += len(chunk)
+        except OSError:
+            pass
+
+    def _me(self):
+        """The signed-in person making this request, or None. Looked up once."""
+        if not self._person_known:
+            self._person = self.host.identify(self)
+            self._person_known = True
+        return self._person
+
+    def _passes_gate(self, app):
+        """Whether this request may read the pin. A visitor who entered the
+        code while signed in is let through on any device by signing in."""
+        spec = app.manifest
+        if spec["read"] != "code":
+            return True
+        earned = gate.access_value(self.host.key, app.name, spec["code"])
+        me = self._me()
+        grants_usable = me is not None
+        if grants_usable:
+            try:
+                self.host.accounts.code_is(app.name, earned)
+            except db.Unavailable:
+                grants_usable = False  # remembering across devices is a convenience
+        if gate.has_access(self.host.key, app.name, spec["code"], self.headers.get_all("Cookie") or []):
+            if grants_usable:
+                try:
+                    self.host.accounts.grant(me["id"], app.name, earned)
+                except db.Unavailable:
+                    pass
+            return True
+        if grants_usable and self.host.accounts.granted(me["id"], app.name, earned):
+            self._extra_headers.append(("Set-Cookie", gate.set_cookie(
+                self.host.key, app.name, spec["code"], self.host.secure_cookies)))
+            return True
+        return False
+
+    def _from_this_site(self):
+        """Whether a change was sent by a page of this host. Browsers always
+        name the sending page's origin on such requests; scripts cannot fake it."""
+        origin = self.headers.get("Origin", "")
+        if self.host.public_url:
+            return origin.lower() == self.host.public_url.lower()
+        parts = urllib.parse.urlsplit(origin)
+        here = self.headers.get("Host", "")
+        return bool(here) and parts.scheme in ("http", "https") and parts.netloc.lower() == here.lower()
+
+    def _query(self):
+        """Single-valued query parameters of this request."""
+        try:
+            pairs = urllib.parse.parse_qs(self.path.partition("?")[2].split("#", 1)[0],
+                                          keep_blank_values=True, max_num_fields=12)
+        except ValueError:
+            return {}
+        return {key: values[0] for key, values in pairs.items() if len(values) == 1}
+
+    def _handle(self, method):
+        path = self._path()
+        # The headers are here. The deadline is re-armed only around reading a
+        # body the host wants, so slow work of the host's own is never cut off
+        # half-way while it still commits.
+        self.server.done_reading(self.connection)
+        try:
+            self._route(method, path)
+            reply = Reply(404, NOT_FOUND)
+        except Reply as answer:
+            reply = answer
+            reply.__traceback__ = None  # or the frames that built a large reply stay alive
+            del answer
+        except Exception as problem:  # never show a visitor why
+            self.host.log(f"error {type(problem).__name__} on {method[:12]} {path[:200]}")
+            reply = Reply(500, "Something went wrong.\n")
+        self.host.log(f"{self._client()[:60]} {method[:12]} {path[:200]} {reply.status}")
+        try:
+            self._send(reply, method)
+        except OSError:
+            pass
+
+    # Routing. Each branch ends by raising a Reply; falling through is a 404.
+
+    def _route(self, method, path):
+        if not path.startswith("/"):
+            return
+        if path == "/":
+            self._only(method, "GET", "HEAD")
+            raise Reply(200, index_page(self.host.registry.listed()), HTML)
+        if path.startswith("/_host/"):
+            self._host_route(method, path[len("/_host/"):])
+            return
+        if path == "/favicon.ico":  # browsers ask for it unprompted; the host has none
+            self._only(method, "GET", "HEAD")
+            raise Reply(204, "", cache="public")
+        name, slash, rest = path[1:].partition("/")
+        app = self.host.registry.get(name)
+        if app is None:
+            return
+        if slash and (rest == "api" or rest.startswith("api/")):
+            self._api(method, app, rest[4:])
+            return
+        self._only(method, "GET", "HEAD")
+        if not slash:
+            raise Reply(308, "", headers=[("Location", f"/{name}/")], cache="public")
+        if app.error is not None:
+            raise Reply(503, "This page is unavailable.\n")
+        gated = app.manifest["read"] == "code"
+        if not self._passes_gate(app):
+            raise Reply(200, prompt_page(name, providers=self.host.providers), HTML)
+        cache = "private" if gated else "public"
+        found = app.files.get(rest or "index.html")
+        if found is None:
+            raise Reply(404, NOT_FOUND, cache=cache)
+        file_path, content_type, etag = found
+        tag = [("ETag", etag)]
+        if etag in [part.strip() for part in self.headers.get("If-None-Match", "").split(",")]:
+            raise Reply(304, b"", content_type, headers=tag, cache=cache)
+        try:
+            with open(file_path, "rb") as handle:
+                body = handle.read()
+        except OSError:
+            raise Reply(404, NOT_FOUND, cache=cache) from None
+        raise Reply(200, body, content_type, headers=tag, cache=cache)
+
+    # The data API. Every reply is JSON and none is cached.
+
+    def _api(self, method, app, rest):
+        if app.error is not None:
+            raise json_reply(503, {"error": "This page is unavailable."})
+        spec = app.manifest
+        if not self._passes_gate(app):
+            raise json_reply(401, {"error": "This page needs its access code.", "needs": "code"})
+        parts = rest.split("/")
+        store = self.host.store(app)
+        try:
+            if parts == ["state"]:
+                self._only(method, "GET")
+                me = self._me()
+                records = store.state()
+                names = self.host.accounts.names(
+                    row["owner"] for rows in records.values() for row in rows)
+                for rows in records.values():
+                    for row in rows:
+                        row["mine"] = me is not None and row["owner"] == me["id"]
+                        row["owner_name"] = names.get(row["owner"])
+                raise json_reply(200, {
+                    "app": manifest_module.public(spec),
+                    "me": None if me is None else {"id": me["id"], "name": me["name"]},
+                    "can_write": spec["write"] == "signin" and me is not None,
+                    "providers": [{"name": key, "label": provider["label"]}
+                                  for key, provider in sorted(self.host.providers.items())],
+                    "records": records})
+            if len(parts) == 1 and parts[0] in spec["collections"]:
+                self._only(method, "POST")
+                me = self._writer(spec)
+                body = self._json_body()
+                made = store.create(parts[0], body.get("data"), owner=me["id"], parent=body.get("parent"))
+                raise json_reply(201, dict(made, mine=True))
+            if len(parts) == 2 and parts[0] in spec["collections"]:
+                self._only(method, "PATCH", "DELETE")
+                me = self._writer(spec)
+                admin = self.host.is_admin(me)
+                if method == "DELETE":
+                    store.delete(parts[0], parts[1], actor=me["id"], admin=admin)
+                    raise json_reply(200, {"removed": parts[1]})
+                body = self._json_body()
+                changed = store.update(parts[0], parts[1], body.get("data"), actor=me["id"], admin=admin)
+                raise json_reply(200, dict(changed, mine=changed["owner"] == me["id"]))
+        except Refused as refusal:
+            raise json_reply(refusal.status, {"error": refusal.message}) from None
+
+    def _writer(self, spec):
+        """The signed-in person making a change, or a refusal."""
+        if spec["write"] != "signin":
+            raise json_reply(403, {"error": "This page does not take entries."})
+        if not self._from_this_site():
+            raise json_reply(403, {"error": "That request did not come from this site."})
+        me = self._me()
+        if me is None:
+            raise json_reply(401, {"error": "Sign in to do that.", "needs": "signin"})
+        return me
+
+    def _json_body(self):
+        content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        if content_type != JSON:
+            raise json_reply(415, {"error": "Send JSON."})
+        raw = self._read_body(MAX_JSON_BYTES, json_reply(413, {"error": "That is too large."}),
+                              json_reply(411, {"error": "Length required."}))
+
+        def refuse_constant(name):
+            raise ValueError(name)
+        try:
+            body = json.loads(raw.decode("utf-8"), parse_constant=refuse_constant)
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            raise json_reply(400, {"error": "That is not valid JSON."}) from None
+        if not isinstance(body, dict):
+            raise json_reply(400, {"error": "Send a JSON object."})
+        return body
+
+    def _only(self, method, *allowed):
+        if method not in allowed:
+            raise Reply(405, "Method not allowed.\n", headers=[("Allow", ", ".join(allowed))])
+
+    def _host_route(self, method, rest):
+        if rest in ASSETS:
+            self._only(method, "GET", "HEAD")
+            with open(os.path.join(ASSET_DIR, rest), "rb") as handle:
+                raise Reply(200, handle.read(), ASSETS[rest], cache="public")
+        if rest.startswith("enter/"):
+            self._enter(method, rest[len("enter/"):])
+        if rest.startswith("login/"):
+            provider = self.host.providers.get(rest[len("login/"):])
+            if provider is None:
+                return
+            self._only(method, "GET")
+            location, note = signin.begin(provider, self.host.key, self.host.public_url,
+                                          self._query().get("next"), self.host.secure_cookies)
+            raise Reply(303, "", headers=[("Location", location), ("Set-Cookie", note)])
+        if rest.startswith("callback/"):
+            provider = self.host.providers.get(rest[len("callback/"):])
+            if provider is None:
+                return
+            self._only(method, "GET")
+            forget = ("Set-Cookie", signin.cookie(signin.LOGIN_COOKIE, "", 0, "/_host/",
+                                                  self.host.secure_cookies))
+            notes = gate.cookie_values(self.headers.get_all("Cookie") or [], signin.LOGIN_COOKIE)
+
+            def stop(status, message):
+                return Reply(status, message_page("Sign-in did not finish", message), HTML, headers=[forget])
+            try:
+                note, code = signin.returning(provider, self.host.key, notes, self._query())
+            except signin.SignInError as problem:
+                raise stop(400, str(problem)) from None
+            who = (gate.client_key(self._client()), "sign-in")
+            if self.host.signin_attempts.blocked(who):
+                raise stop(429, "Too many sign-in attempts. Try again in a few minutes.")
+            self.host.signin_attempts.failed(who)  # every attempt counts, good or bad
+            if not self.host.claim_state(note["s"]):
+                raise stop(400, "That sign-in was already used. Start again from the page.")
+            if not self.host.exchanges.acquire(blocking=False):
+                raise stop(503, "Sign-in is busy just now. Try again in a moment.")
+            try:
+                profile, next_path = signin.exchange(provider, self.host.public_url, note, code)
+            except signin.SignInError as problem:
+                raise stop(400, str(problem)) from None
+            finally:
+                self.host.exchanges.release()
+            person, token = self.host.accounts.sign_in(
+                provider["name"], profile["provider_id"], profile["name"])
+            self.host.log(f"signed in: {person['id']} through {provider['name']}")
+            session = signin.cookie(signin.SESSION_COOKIE, token, signin.SESSION_SECONDS, "/",
+                                    self.host.secure_cookies)
+            raise Reply(303, "", headers=[("Location", next_path), ("Set-Cookie", session), forget])
+        if rest == "logout":
+            self._only(method, "POST")
+            if not self._from_this_site():
+                raise json_reply(403, {"error": "That request did not come from this site."})
+            me = self._me()
+            for token in gate.cookie_values(self.headers.get_all("Cookie") or [], signin.SESSION_COOKIE)[:2]:
+                self.host.accounts.sign_out(token)
+            reply = json_reply(200, {"signed_out": True}).with_header(
+                "Set-Cookie", signin.cookie(signin.SESSION_COOKIE, "", 0, "/", self.host.secure_cookies))
+            # Signing out also takes back, on this browser, the access to the
+            # pins this person's sign-in opened.
+            for pin in (self.host.accounts.grants_of(me["id"]) if me else []):
+                reply.with_header("Set-Cookie", signin.cookie(
+                    gate.cookie_name(pin), "", 0, f"/{pin}/", self.host.secure_cookies))
+            raise reply
+
+    def _enter(self, method, name):
+        app = self.host.registry.get(name)
+        if app is None or app.error is not None or app.manifest["read"] != "code":
+            return
+        self._only(method, "POST")
+        code = self._form_value("code")
+        attempts = self.host.attempts
+        who = (gate.client_key(self._client()), name)
+        if attempts.blocked(who) or attempts.blocked(("*", name), attempts.overall_limit):
+            raise Reply(429, prompt_page(name, "Too many wrong codes. Try again later.",
+                                         self.host.providers), HTML)
+        if code is None or not gate.code_matches(code, app.manifest["code"]):
+            attempts.failed(who)
+            attempts.failed(("*", name))
+            raise Reply(403, prompt_page(name, "That code is not right.", self.host.providers), HTML)
+        cookie = gate.set_cookie(self.host.key, name, app.manifest["code"],
+                                 self.host.secure_cookies)
+        raise Reply(303, "", headers=[("Location", f"/{name}/"), ("Set-Cookie", cookie)])
+
+    def _form_value(self, field):
+        """The single value of a form field, or None if absent or repeated."""
+        content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        if content_type != "application/x-www-form-urlencoded":
+            raise Reply(415, "Unsupported content type.\n")
+        raw = self._read_body(MAX_FORM_BYTES, Reply(413, "Too large.\n"), Reply(411, "Length required.\n"))
+        try:
+            values = urllib.parse.parse_qs(raw.decode("utf-8"), keep_blank_values=True,
+                                           strict_parsing=bool(raw), max_num_fields=4)
+        except ValueError:
+            return None
+        found = values.get(field, [])
+        return found[0] if len(found) == 1 else None
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 128
+
+    def __init__(self, address, host):
+        self.host = host
+        self._slots = threading.BoundedSemaphore(host.max_connections)
+        self._reading = {}
+        self._reading_lock = threading.Lock()
+        self._stopping = threading.Event()
+        self._last_busy_log = 0.0
+        super().__init__(address, Handler)
+        threading.Thread(target=self._watch, daemon=True).start()
+
+    def process_request(self, request, client_address):
+        if not self._slots.acquire(blocking=False):
+            now = time.monotonic()
+            if now - self._last_busy_log > 10:
+                self._last_busy_log = now
+                self.host.log(f"busy: {self.host.max_connections} connections open, dropping new ones")
+            self.shutdown_request(request)
+            return
+        with self._reading_lock:
+            self._reading[request] = time.monotonic() + self.host.read_deadline
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.done_reading(request)
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.done_reading(request)
+            self._slots.release()
+
+    def start_reading(self, request):
+        """The host is about to wait for more of this request."""
+        with self._reading_lock:
+            self._reading[request] = time.monotonic() + self.host.read_deadline
+
+    def done_reading(self, request):
+        """What the host was waiting for has arrived (or the connection is over)."""
+        with self._reading_lock:
+            self._reading.pop(request, None)
+
+    def _watch(self):
+        """Cut off connections whose request has not fully arrived in time."""
+        pause = max(0.02, min(0.5, self.host.read_deadline / 5))
+        while not self._stopping.wait(pause):
+            now = time.monotonic()
+            with self._reading_lock:
+                late = [request for request, deadline in self._reading.items() if deadline <= now]
+                for request in late:
+                    del self._reading[request]
+            for request in late:
+                try:
+                    request.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+    def handle_error(self, request, client_address):
+        problem = sys.exc_info()[1]
+        self.host.log(f"{client_address[0]} connection ended: {type(problem).__name__}")
+
+    def server_close(self):
+        self._stopping.set()
+        super().server_close()
+
+
+def make_server(host, bind, port):
+    return Server((bind, port), host)

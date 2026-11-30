@@ -1,0 +1,257 @@
+# Writing a pin
+
+A pin is a folder. Its name is its address: `night-poll/` is served at
+`/night-poll/`. Names use 1 to 32 of `a-z`, `0-9` and `-`.
+
+```
+night-poll/
+  app.json          required: the manifest
+  www/
+    index.html      required: the page
+    app.js          a script, if the page shows or collects data
+    style.css       anything else the page uses
+```
+
+`examples/` holds three complete pins: a public static page, a read-only page
+behind a code, and a poll with sign-in.
+
+Check a folder before pinning it:
+
+```
+python3 -m corkboard check night-poll
+```
+
+It loads the folder exactly as the host would, prints what would be published,
+and exits non-zero on any problem.
+
+## The manifest
+
+```json
+{
+  "title": "Which night for the next session?",
+  "description": "Pick every night you can make",
+  "read": "code",
+  "code": "something-long",
+  "write": "signin",
+  "listed": false,
+  "expires": "2027-01-10",
+  "collections": { }
+}
+```
+
+| Key | Values | Default |
+|---|---|---|
+| `title` | 1 to 80 characters, required | |
+| `description` | up to 200 characters | empty |
+| `read` | `public`: anyone. `code`: anyone who enters the code | `public` |
+| `code` | 6 to 128 characters. Required with `read: code`, refused otherwise | |
+| `write` | `none`: nobody. `signin`: any signed-in person | `none` |
+| `listed` | `true` shows the title and description on the board's index, to everyone | `false` |
+| `expires` | `YYYY-MM-DD`. After that day (UTC) nothing can be added, changed or removed | never |
+| `collections` | the data the pin stores, below | none |
+
+Unknown or repeated keys are refused. `write: signin` needs at least one
+collection.
+
+The four combinations of `read` and `write`:
+
+| `read` | `write` | What it is |
+|---|---|---|
+| `public` | `none` | A public page |
+| `code` | `none` | A private page, read only |
+| `public` | `signin` | Open to view; sign in to take part |
+| `code` | `signin` | Code to get in; sign in to take part |
+
+## Collections
+
+A collection is a named list of records with declared fields. Names use
+`a-z`, `0-9` and `_`, start with a letter, and cannot be `state`. A pin has at
+most 8 collections, 1,000 records in all, and 1 MiB of record data in all.
+
+```json
+"collections": {
+  "tables": {
+    "max": 20,
+    "unique": ["date"],
+    "fields": {
+      "gm":    {"type": "text", "max": 40, "required": true, "label": "GM name"},
+      "date":  {"type": "choice", "values": ["2026-12-06", "2026-12-13"], "label": "Date"},
+      "start": {"type": "time", "label": "Start"},
+      "seats": {"type": "int", "min": 1, "max": 12, "required": true, "label": "Seats"}
+    }
+  },
+  "players": {
+    "parent": "tables",
+    "max_per_parent": {"field": "seats"},
+    "unique_in_parent": ["name"],
+    "one_per_user": true,
+    "fields": {
+      "name": {"type": "text", "max": 40, "required": true, "label": "Your name"},
+      "note": {"type": "text", "max": 200, "label": "Note"}
+    }
+  }
+}
+```
+
+| Collection key | Meaning | Default |
+|---|---|---|
+| `fields` | 1 to 32 fields, required | |
+| `max` | most records the collection may hold, up to 1,000 | 1000 |
+| `one_per_user` | each person may hold one record; in a collection with a parent, one per parent | `false` |
+| `unique` | fields whose value may appear once in the collection | none |
+| `parent` | another collection; every record then belongs to one record of it | none |
+| `max_per_parent` | most records under one parent: a number, or `{"field": "seats"}` to read it from a whole-number field of the parent | no limit |
+| `unique_in_parent` | fields whose value may appear once among records of the same parent | none |
+
+Uniqueness ignores case and width. Empty values never clash. A parent's
+capacity field cannot be edited below the number already taken; if that field
+is left empty there is no limit, so mark it `required` when every parent must
+have one.
+
+| Field type | Extra keys | Stored as |
+|---|---|---|
+| `text` | `max` (1 to 4000, default 200), `multiline` | text, cleaned; empty becomes null |
+| `int` | `min`, `max` (default 0 to 1,000,000) | whole number |
+| `bool` | | true or false; `required` means it must be true |
+| `choice` | `values`: 1 to 100 distinct texts | one of them |
+| `date` | | `YYYY-MM-DD` |
+| `time` | | `HH:MM`, 24-hour |
+
+Every field also takes `label` (the wording shown on a generated form; default
+the field's name) and `required`. There are no patterns or custom rules: what
+these keys cannot express, the host does not enforce.
+
+Text is cleaned before it is stored: control characters, direction overrides,
+zero-width and other unseen characters are removed, and runs of spaces
+collapse.
+
+## Who may change what
+
+- Anyone signed in may add a record, within the limits above.
+- A record's owner may edit or remove it.
+- The owner of a parent record may remove records under it (a game's host can
+  remove a player), but not edit them.
+- The host's configured admins may edit or remove anything.
+- Removing a record removes everything under it.
+
+## The page
+
+The host sends a strict content policy with every reply. A page must work
+within it:
+
+- No inline scripts and no inline styles: no `<script>` with code in it, no
+  `onclick=`, no `style=` attribute, no `<style>` block. Use files in `www/`.
+- Nothing from another site: no CDN scripts, fonts or images. Ship what the
+  page uses in `www/`. Images may also be `data:` addresses.
+- The page cannot be framed, and cannot submit a form to another site.
+
+Served file types: html, css, js, json, txt, svg, png, jpg, gif, webp, ico,
+woff2. At most 200 files of at most 5 MiB each. Hidden files, links and other
+types are skipped; `check` says which. File names use letters, digits, `.`,
+`_` and `-`. Nothing outside `www/` is ever served, including `app.json`.
+
+Link to the pin's own files with relative addresses (`style.css`, not
+`/style.css`): the pin lives under `/<name>/`.
+
+## The client script
+
+A page that shows or collects data imports one module from the host:
+
+```html
+<script type="module" src="app.js"></script>
+```
+
+```js
+import { host } from "/_host/client.js";
+
+host.onState((state) => {
+  // draw the whole page from state, every time
+});
+```
+
+`state` holds:
+
+| | |
+|---|---|
+| `state.app` | the manifest, without the code |
+| `state.me` | `{id, name}`, or `null` when nobody is signed in |
+| `state.can_write` | whether this visitor is allowed to add records: signed in, on a pin that takes entries. It does not say there is room. A page that should hide its form when a collection is full compares the number of records with `state.app.collections.<name>.max` itself; otherwise the host refuses with "This list is full." |
+| `state.providers` | `[{name, label}]`: the ways to sign in |
+| `state.records` | `{collection: [record, ...]}`, oldest first |
+
+and each record: `id`, `data` (one entry per field), `owner`, `owner_name`,
+`mine` (true for the visitor's own), `parent`, `created`, `updated`.
+
+| Call | Gives |
+|---|---|
+| `host.onState(fn)` | calls `fn(state)` now and after every change, and every 30 s while the page is visible |
+| `host.form(collection, {record, parent, submitLabel})` | a `<form>` built from the fields. With `record` it edits that record; without, it adds one (under `parent`, for a child collection). Asking again returns the same element, so redrawing does not lose what is being typed |
+| `host.removeButton(collection, record, label)` | a button that asks once more, then removes: the first click changes its wording to "Really remove?" for four seconds, and a second click within that time removes |
+| `host.signInPrompt(text)` | a paragraph of links, one per provider |
+| `host.signOutButton(label)` | a button that signs out and reloads. On a pin behind a code the visitor then sees the code prompt again: signing out also ends that browser's access to the pins the account holds |
+| `host.create(collection, data, parent)`, `host.edit(collection, id, data)`, `host.remove(collection, id)`, `host.refresh()` | the same operations as promises; a refusal rejects with an `Error` whose `message` is fit to show |
+| `host.node(tag, text, attributes)` | an element whose content is set as text. `text` may be left out; `attributes` is an object of HTML attribute names, such as `{class: "veg", href: "..."}` |
+
+Generated elements carry classes for styling: `cb-form`, `cb-field`,
+`cb-text`, `cb-bool` (one per field type), `cb-problem`, `cb-remove`,
+`cb-signin`, `cb-provider`, `cb-signout`.
+
+### Rules for the page's script
+
+- Draw from `state` in the `onState` callback and nowhere else; it is called
+  again whenever anything changes.
+- Put visitor-supplied values on the page as text: `textContent`, or
+  `host.node`. Never `innerHTML`. The client itself never builds markup from
+  data, so a page that follows this cannot be made to show a visitor's input
+  as anything but text.
+- Show `state.me ? ... : host.signInPrompt()` where signing in is needed.
+- Do not store anything secret in the page or its files. Everyone who can read
+  the pin can read all of `www/`.
+
+A complete script, from `examples/night-poll`:
+
+```js
+import { host } from "/_host/client.js";
+
+const tally = document.querySelector("#tally");
+const mine = document.querySelector("#mine");
+
+host.onState((state) => {
+  const answers = state.records.answers;
+  const fields = state.app.collections.answers.fields;
+
+  tally.replaceChildren(...["fri", "sat", "sun"].map((night) => {
+    const yes = answers.filter((answer) => answer.data[night]);
+    const names = yes.map((answer) => answer.owner_name || "someone").join(", ");
+    return host.node("li", `${fields[night].label}: ${yes.length}${names ? ` (${names})` : ""}`);
+  }));
+
+  if (!state.me) {
+    mine.replaceChildren(host.signInPrompt());
+    return;
+  }
+  const own = answers.find((answer) => answer.mine);
+  const parts = [host.node("h2", `Your answer, ${state.me.name}`), host.form("answers", { record: own })];
+  if (own) parts.push(host.removeButton("answers", own, "Withdraw my answer"));
+  parts.push(host.signOutButton());
+  mine.replaceChildren(...parts);
+});
+```
+
+## Pinning, changing and unpinning
+
+Pinning is placing the folder in the board's apps directory, by whatever means
+reaches it: a local copy, a mounted folder, a remote copy. The host notices
+within a second; nothing restarts.
+
+- **Before pinning**, run `check`. Where the board's data directory is at hand,
+  add `--data DIR`: it also says whether records already collected still fit a
+  changed manifest. Tightening a rule under existing records leaves them
+  shown but unable to be saved again.
+- **Changing a pin** is replacing its folder. Records are kept; they live in
+  the data directory, not in the folder. Changing `code` ends every visitor's
+  access until they enter the new one.
+- **Unpinning** is removing the folder from the apps directory. Its records
+  stay in `<data>/<name>/app.db` until that is removed too.
+- A pin that cannot be loaded answers 503 and the reason is in the host's log;
+  the other pins are unaffected.

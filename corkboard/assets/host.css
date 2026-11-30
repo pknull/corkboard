@@ -1,0 +1,18 @@
+/* Styles for the host's own pages: the index and the access-code prompt. */
+:root { color-scheme: light dark; }
+body {
+  margin: 0;
+  font: 16px/1.5 system-ui, sans-serif;
+  background: Canvas;
+  color: CanvasText;
+}
+main { max-width: 34rem; margin: 12vh auto; padding: 0 1rem; }
+h1 { font-size: 1.4rem; margin: 0 0 1rem; }
+form { display: grid; gap: 0.6rem; }
+input, button { font: inherit; padding: 0.5rem 0.7rem; }
+button { justify-self: start; cursor: pointer; }
+.problem { color: #b3261e; margin: 0 0 0.8rem; }
+.pins { list-style: none; padding: 0; margin: 0; }
+.pins li { padding: 0.7rem 0; border-bottom: 1px solid color-mix(in srgb, CanvasText 20%, transparent); }
+.pins a { font-weight: 600; }
+.pins span { display: block; opacity: 0.75; }

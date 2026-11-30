@@ -1,0 +1,243 @@
+# Corkboard
+
+One small host for many small pages. Each page is a folder (a "pin") holding a
+manifest and its files. Pinning a page is copying its folder into the host's
+apps directory; nothing restarts.
+
+Standard library only. Python 3.12.
+
+- [Writing a pin](docs/writing-a-pin.md): the manifest, collections, the page
+  rules and the client script, in full.
+- `examples/`: three complete pins.
+- `deploy/docker-compose.example.yml`: the host in one hardened container.
+
+## A pin
+
+```
+my-page/
+  app.json        title, who may read, who may write, shape of any data
+  www/
+    index.html    required
+    ...           scripts, styles, images
+```
+
+Smallest manifest:
+
+```json
+{ "title": "My page" }
+```
+
+Behind an access code:
+
+```json
+{ "title": "My page", "read": "code", "code": "something-long" }
+```
+
+| Key | Values | Default |
+|---|---|---|
+| `title` | text, required | |
+| `description` | text | empty |
+| `read` | `public`, `code` | `public` |
+| `code` | 6 to 128 characters; required when `read` is `code` | |
+| `write` | `none`, `signin` | `none` |
+| `listed` | `true` to appear on the index. This publishes the title and description to everyone, also for a pin behind a code. | `false` |
+| `expires` | a calendar date, `YYYY-MM-DD` | none |
+| `collections` | the data a pin stores; see [Writing a pin](docs/writing-a-pin.md) | none |
+
+Unknown and repeated keys are refused, so a misspelt setting fails loudly. A
+pin that cannot be loaded for any reason answers 503 and the reason is logged;
+other pins and the index are unaffected.
+
+Served file types: html, css, js, json, txt, svg, png, jpg, gif, webp, ico,
+woff2. Hidden files and anything else are not served. Links are never followed:
+not a linked pin folder, `www/`, `app.json`, or anything inside `www/`.
+`app.json` is outside `www/` and is never served. A pin may hold at most 200
+servable files of at most 5 MiB each.
+
+Without the code, a pin behind a code serves nothing of its own: every address
+under it returns the same prompt, which does not show the pin's title.
+
+## Run it
+
+```
+python3 -m corkboard --apps examples --data /some/writable/dir --insecure-cookies
+```
+
+Then open http://127.0.0.1:8080/. The example agenda's code is `example-code`.
+
+## Behind a proxy
+
+Run with `--behind-proxy` and without `--insecure-cookies`. Two conditions make
+that safe; both are the proxy's to meet:
+
+- The proxy is the only way to reach the host.
+- The proxy appends the visitor's address to `X-Forwarded-For`, or adds its own
+  line after any the visitor sent. The host believes the last entry of the last
+  line and nothing else. A proxy that passes the header through untouched lets
+  a visitor choose their own address and dodge the wrong-code limit.
+
+Without `--behind-proxy` every visitor appears to come from the proxy's
+address, and five wrong codes from anyone lock everyone out of that pin for ten
+minutes.
+
+Wrong codes are counted per visitor and pin (an IPv6 visitor by /64), with a
+second ceiling of 100 per pin across all visitors.
+
+## Limits against slow clients
+
+The host holds at most 48 connections and drops new ones beyond that. A request
+must arrive whole within 10 seconds or its connection is cut. A body the host
+will not use is never waited for.
+
+A reply is given ten seconds plus the time its size needs at 20 kB/s to be
+read, and at most two minutes.
+
+One thing is left to the proxy: a visitor who opens many connections and reads
+each reply as slowly as that allows can hold them all. Each then also holds its
+reply in memory, at most 5 MiB for a file and about 1.3 MiB for a pin's data,
+so give the container room for 48 of the largest. Limit simultaneous requests
+per visitor at the proxy.
+
+## Tests
+
+```
+python3 -m unittest discover -s tests -t .
+```
+
+## What exists
+
+Built: manifest validation, the app loader with reload on change, the index,
+static files with conditional requests, the access-code gate with a signed
+cookie, limits on wrong codes and on slow clients, the record validator, the
+per-pin SQLite store, and the JSON data API:
+
+```
+GET    /<pin>/api/state                  manifest (without the code), who is asking, all records
+POST   /<pin>/api/<collection>           {"data": {...}, "parent": "<id>"}
+PATCH  /<pin>/api/<collection>/<id>      {"data": {...}}
+DELETE /<pin>/api/<collection>/<id>
+```
+
+Every change needs a signed-in person and this host's own `Origin`. Creating and
+editing carry a JSON body of at most 8 KiB; removing carries none.
+
+One pin holds at most 1,000 records and 1 MiB of record data in all, so the
+reply to `state` stays small. A collection cannot be named `state`.
+
+## Sign-in
+
+People sign in through an outside provider; the host keeps no passwords and no
+email addresses, only the provider's name, its id for the person and a display
+name. Google and Discord are built in and need only a client id:
+
+```
+python3 -m corkboard --apps DIR --data DIR --config host.json --secrets DIR
+```
+
+`host.json` (see `host.example.json`):
+
+| Key | Meaning |
+|---|---|
+| `public_url` | The address visitors use, `https://...` with no path. The provider sends people back to `<public_url>/_host/callback/<provider>`; register exactly that with the provider. |
+| `providers` | One entry per provider. For `google` and `discord`, `{"client_id": "..."}`. Any other provider gives all of `label`, `client_id`, `authorize_url`, `token_url`, `userinfo_url`, `scope`, `id_field`, `name_fields`. |
+| `admins` | People who may edit or remove any entry, as `"provider:id"`. |
+
+Each provider's client secret is a file, `<secrets>/providers/<name>`, and is
+never in a repository. Without `--config` nobody can sign in, so nothing can be
+written; reading still works.
+
+Access to a pin behind a code is remembered in two ways:
+
+- The browser keeps an access cookie for that pin once the code is entered.
+- When a signed-in person uses a browser that holds that cookie, their account
+  is given the pin too, and from then on signing in lets them in from any
+  device.
+
+Anyone at a browser holding a pin's access cookie has that pin, and can give it
+to an account by signing in there. That is the same reach the cookie itself
+has; it is worth knowing on a shared computer. Signing out removes, on that
+browser, the access to every pin the account holds.
+
+Changing a pin's code ends every cookie and every account's access to it, for
+good: changing the code back later revives nothing.
+
+Finishing a sign-in makes the host call the provider, so that step is bounded:
+each returning visit counts once, a visitor gets ten attempts per ten minutes,
+and at most eight such calls run at a time, with the rest turned away at once.
+
+The built-in Google addresses were checked against Google's published discovery
+document, and Discord's against its documentation. The flow itself has only
+been run against a provider simulated in the tests, never a real one.
+
+## The client script
+
+A pin's page imports one module from the host and draws from the state it is
+handed:
+
+```js
+import { host } from "/_host/client.js";
+
+host.onState((state) => {
+  // state.app      the manifest, without the code
+  // state.me       {id, name}, or null when nobody is signed in
+  // state.records  {collection: [{id, owner, owner_name, mine, parent, created, updated, data}]}
+});
+```
+
+| Call | Gives |
+|---|---|
+| `host.onState(fn)` | Calls `fn` now and after every change; refreshes every 30 s while the page is visible |
+| `host.form(collection, {record, parent, submitLabel})` | A form built from the manifest's fields. With `record` it edits, without it creates. The same element comes back on each redraw, so typing is not lost |
+| `host.removeButton(collection, record, label)` | A button that asks once more, then removes |
+| `host.signInPrompt(text)` | Links to each configured provider |
+| `host.signOutButton(label)` | Signs out and reloads |
+| `host.create`, `host.edit`, `host.remove`, `host.refresh` | The same operations as promises, for a page that builds its own controls |
+| `host.node(tag, text, attributes)` | An element whose content is set as text |
+
+The module never builds markup from data. A page that does the same cannot be
+made to show what a visitor typed as anything but text. The host's content
+policy also forbids inline scripts and anything loaded from another site, so a
+pin ships every script and style it uses in its own `www/`.
+
+`examples/night-poll` is a complete pin using it: three files and about 30 lines
+of script.
+
+## Try sign-in on your own machine
+
+`tools/dev_provider.py` is a pretend provider that listens on this machine only
+and lets you pick who to be. Its docstring holds a matching host config.
+
+```
+python3 tools/dev_provider.py --port 8766
+python3 -m corkboard --apps examples --data DIR --port 8765 --insecure-cookies \
+    --config dev-host.json --secrets dev-secrets
+```
+
+Then open http://127.0.0.1:8765/night-poll/ and enter `example-code`.
+
+## Pinning
+
+```
+python3 -m corkboard check my-page            # is this folder a valid pin?
+python3 -m corkboard check my-page --data DIR # and do existing records still fit?
+```
+
+`check` prints what would be published and exits non-zero on any problem. Then
+place the folder in the board's apps directory by whatever reaches it. There is
+no upload command: a board may be on this machine or another, and copying a
+folder is not Corkboard's to decide.
+
+## In a container
+
+`deploy/docker-compose.example.yml` runs the host as its own user with a
+read-only root, no capabilities, and memory and process ceilings sized for the
+limits above. Only the data directory is writable. Three lines in it are marked
+to adjust.
+
+## Status
+
+Everything described here is built and tested. Sign-in has run against a
+simulated provider and the local pretend one, never against a real provider.
+The client script's behaviour was verified in a real browser by hand-driven
+automation; the test suite checks only that it parses and builds no markup
+from data.

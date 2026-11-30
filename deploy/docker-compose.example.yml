@@ -1,0 +1,59 @@
+# Corkboard in one container. Copy this beside the folders it mounts and adjust
+# the three marked lines. Nothing here is specific to any one server.
+#
+#   ./corkboard/   the package from this repository        (read-only)
+#   ./apps/        one folder per pin                      (read-only)
+#   ./data/        the host key, accounts and pin records  (the only writable mount)
+#   ./host.json    public address, sign-in providers, admins (read-only; optional)
+#   ./secrets/     providers/<name> client secret files    (read-only; optional)
+#
+# ./data must belong to the user id below. Back it up; everything else can be
+# copied here again.
+
+services:
+  corkboard:
+    image: python:3.12-alpine
+    container_name: corkboard
+    restart: unless-stopped
+    user: "10780:10780"                 # ADJUST: an id nothing else on the machine uses
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Room for 48 connections each holding the largest reply (5 MiB), plus Python.
+    mem_limit: 384m
+    # Each connection is a thread, and threads count here.
+    pids_limit: 96
+    stop_grace_period: 15s
+    working_dir: /app
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+    command:
+      - python3
+      - -m
+      - corkboard
+      - --apps=/apps
+      - --data=/data
+      - --bind=0.0.0.0
+      - --port=8080
+      # Keep --behind-proxy only if a proxy is the sole way in AND it appends the
+      # visitor's address to X-Forwarded-For. See "Behind a proxy" in the README.
+      - --behind-proxy
+      # Remove these two lines to run without sign-in (reading only).
+      - --config=/config/host.json
+      - --secrets=/secrets
+    volumes:
+      - ./corkboard:/app/corkboard:ro
+      - ./apps:/apps:ro
+      - ./data:/data
+      - ./host.json:/config/host.json:ro
+      - ./secrets:/secrets:ro
+    logging:
+      driver: json-file
+      options: {max-size: "5m", max-file: "3"}
+    # ADJUST: how your proxy reaches it. Either publish the port to this machine
+    # only, as here, or remove this and join the proxy's network instead.
+    ports:
+      - "127.0.0.1:8080:8080"
+    # ADJUST: at the proxy, limit simultaneous requests per visitor. The host
+    # cannot tell visitors apart well enough to do that itself.

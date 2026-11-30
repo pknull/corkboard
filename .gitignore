@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+
+# Site-specific: never in the repository.
+/apps/
+/data/
+/secrets/
+/host.json
+/design/

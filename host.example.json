@@ -1,0 +1,8 @@
+{
+  "public_url": "https://corkboard.example",
+  "admins": ["discord:000000000000000000"],
+  "providers": {
+    "google": {"client_id": "your-client-id.apps.googleusercontent.com"},
+    "discord": {"client_id": "000000000000000000"}
+  }
+}

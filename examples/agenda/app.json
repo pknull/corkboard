@@ -1,0 +1,7 @@
+{
+  "title": "Example agenda",
+  "description": "A private read-only page behind an access code",
+  "read": "code",
+  "code": "example-code",
+  "listed": true
+}
