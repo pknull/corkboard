@@ -60,7 +60,10 @@ MAX_JSON_BYTES = 8192
 JSON = "application/json"
 MAX_LINGER_BYTES = 64 * 1024
 LINGER_SECONDS = 1.0
-ASSETS = {"host.css": "text/css; charset=utf-8", "client.js": "text/javascript; charset=utf-8"}
+# What the host serves under /_host/ from its own folder. theme.css is the
+# board's look, which its own pages and any ordinary pin share.
+ASSETS = {"theme.css": "text/css; charset=utf-8", "host.css": "text/css; charset=utf-8",
+          "client.js": "text/javascript; charset=utf-8"}
 ASSET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
 CACHE = {"public": "no-cache", "private": "private, no-cache", "none": "no-store"}
 
@@ -71,6 +74,7 @@ PAGE = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>{title}</title>
+<link rel="stylesheet" href="/_host/theme.css">
 <link rel="stylesheet" href="/_host/host.css">
 </head>
 <body>
@@ -190,7 +194,7 @@ def page(title, body, wide=False):
 def signin_links(next_path, providers):
     """A link per sign-in provider that comes back to next_path, a path of the
     host's own making."""
-    return " ".join(f'<a href="/_host/login/{key}?next={next_path}">{html.escape(spec["label"])}</a>'
+    return " ".join(f'<a href="/_host/login/{key}?next={next_path}" class="cb-provider">{html.escape(spec["label"])}</a>'
                     for key, spec in sorted((providers or {}).items()))
 
 

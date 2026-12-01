@@ -1,28 +1,37 @@
-/* Styles for the host's own pages: the index, the prompts and the People page. */
-:root { color-scheme: light dark; }
-body {
-  margin: 0;
-  font: 16px/1.5 system-ui, sans-serif;
-  background: Canvas;
-  color: CanvasText;
+/* The board's own pages: the index, the prompts and the People page. Loaded
+   after theme.css, and built on its variables; a pin has no use for it. */
+body { max-width: none; padding: 0; }
+main { max-width: 34rem; margin: 12vh auto var(--cb-space-7); padding: 0 var(--cb-space-4); }
+main.wide { max-width: 64rem; margin-top: 6vh; }
+
+/* The index: a list of pins. */
+.pins { list-style: none; padding: 0; margin: 0 0 var(--cb-space-5); border-top: 1px solid var(--cb-border); }
+.pins li { margin: 0; padding: var(--cb-space-3) 0; border-bottom: 1px solid var(--cb-border); }
+.pins a { font-size: var(--cb-size-lg); font-weight: 650; }
+.pins em {
+  display: inline-block;
+  margin-left: var(--cb-space-2);
+  padding: 0 var(--cb-space-2);
+  border: 1px solid var(--cb-border);
+  border-radius: 999px;
+  color: var(--cb-muted);
+  font-size: var(--cb-size-sm);
+  font-style: normal;
+  vertical-align: 0.15em;
 }
-main { max-width: 34rem; margin: 12vh auto; padding: 0 1rem; }
-h1 { font-size: 1.4rem; margin: 0 0 1rem; }
-form { display: grid; gap: 0.6rem; }
-input, button { font: inherit; padding: 0.5rem 0.7rem; }
-button { justify-self: start; cursor: pointer; }
-.problem { color: #b3261e; margin: 0 0 0.8rem; }
-.pins { list-style: none; padding: 0; margin: 0; }
-.pins li { padding: 0.7rem 0; border-bottom: 1px solid color-mix(in srgb, CanvasText 20%, transparent); }
-.pins a { font-weight: 600; }
-.pins span { display: block; opacity: 0.75; }
-main.wide { max-width: 60rem; margin-top: 6vh; }
-.people { border-collapse: collapse; width: 100%; }
-.people th, .people td {
-  text-align: left; vertical-align: top; padding: 0.5rem 0.6rem;
-  border-bottom: 1px solid color-mix(in srgb, CanvasText 20%, transparent);
-}
-.people th span { display: block; font-weight: normal; opacity: 0.75; }
-.people form { display: block; }
-.people button { padding: 0.2rem 0.6rem; }
-.people .has { white-space: nowrap; }
+.pins span { display: block; color: var(--cb-muted); }
+
+/* The prompt for a code. */
+main > form { display: grid; gap: var(--cb-space-2); margin-bottom: var(--cb-space-5); }
+main > form label { font-weight: 600; }
+main > form button { justify-self: start; margin-top: var(--cb-space-2); }
+.problem { color: var(--cb-danger); margin: 0 0 var(--cb-space-3); }
+.or { margin-top: var(--cb-space-6); padding-top: var(--cb-space-4); border-top: 1px solid var(--cb-border); }
+
+/* The People page. On a narrow screen the table scrolls sideways on its own. */
+.people { display: block; width: 100%; overflow-x: auto; font-size: var(--cb-size-sm); }
+.people th, .people td { min-width: 9rem; }
+.people th span { display: block; font-weight: normal; color: var(--cb-muted); }
+.people form { display: block; margin: 0 0 var(--cb-space-1); }
+.people button { padding: 0.2rem 0.6rem; font-size: var(--cb-size-sm); }
+.people .has { white-space: nowrap; color: var(--cb-success); font-weight: 600; }
