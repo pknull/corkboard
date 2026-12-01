@@ -372,11 +372,11 @@ class GrantTests(SignInCase):
         session, _ = self.sign_in({"id": "1", "username": "Bram"})
         self.assertEqual(self.state(session, "board")[0], 401)
         access = self.enter()
-        self.assertEqual(self.state(session + "; " + access, "board")[0], 200)  # this visit records the grant
+        self.assertEqual(self.state(session + "; " + access, "board")[0], 200)  # this visit lists the person
         status, headers, body = self.get("/board/", session)  # a new device: session only
         self.assertEqual(status, 200)
         self.assertNotIn(b"Access code needed", body)
-        self.assertIn("cb_access_board=", headers["set-cookie"])
+        self.assertNotIn("set-cookie", headers)  # the list is asked each time; the browser is handed nothing
         self.assertEqual(self.state(session, "board")[0], 200)
 
     def test_a_grant_is_per_person_and_per_pin(self):
@@ -399,13 +399,16 @@ class GrantTests(SignInCase):
         for pin in ("board", "second", "third"):
             self.assertEqual(self.state(session, pin)[0], 200, pin)
 
-    def test_changing_the_code_cancels_every_grant(self):
+    def test_changing_the_code_keeps_people_and_turns_away_browsers(self):
         session, _ = self.sign_in({"id": "1", "username": "Bram"})
-        self.get("/board/", session + "; " + self.enter())
+        access = self.enter()
+        self.get("/board/", session + "; " + access)
         self.assertEqual(self.state(session, "board")[0], 200)
         write_app(self.apps, "board", dict(BOARD, code="a-brand-new-code"))
-        self.assertEqual(self.state(session, "board")[0], 401)
-        self.assertIn(b"Access code needed", self.get("/board/", session)[2])
+        self.assertEqual(self.state(session, "board")[0], 200)
+        self.assertNotIn(b"Access code needed", self.get("/board/", session)[2])
+        self.assertEqual(self.state(access, "board")[0], 401)
+        self.assertIn(b"Access code needed", self.get("/board/", access)[2])
 
     def test_signed_out_people_get_no_grant_and_the_prompt_offers_sign_in(self):
         self.get("/board/", self.enter())

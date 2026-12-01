@@ -1,12 +1,11 @@
-"""People, their sessions, which pins they have entered the code for, and which
-pins an admin has put them on the list of.
+"""People, their sessions, and each pin's list of the people who may read it.
 
 One SQLite file for the whole host. It holds a provider's name and id for each
 person and the name the provider gave: no password and no email address.
 
-A session cookie carries a random token, and a grant is earned with a pin's
-access-cookie value. Only hashes of both are stored, so a copy of this file
-cannot be turned back into working cookies.
+A session cookie carries a random token. Only its hash is stored, so a copy of
+this file cannot be turned back into a working cookie. Nothing about a pin's
+access code is kept here at all.
 """
 
 import datetime
@@ -33,21 +32,15 @@ CREATE TABLE IF NOT EXISTS sessions (
     created      TEXT NOT NULL,
     expires      TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS grants (
-    user_id   TEXT NOT NULL,
-    app       TEXT NOT NULL,
-    code_hash TEXT NOT NULL,
-    granted   TEXT NOT NULL,
-    PRIMARY KEY (user_id, app)
-);
-CREATE TABLE IF NOT EXISTS codes (
-    app       TEXT PRIMARY KEY,
-    code_hash TEXT NOT NULL
-);
 CREATE TABLE IF NOT EXISTS readers (
     user_id TEXT NOT NULL,
     app     TEXT NOT NULL,
     added   TEXT NOT NULL,
+    PRIMARY KEY (user_id, app)
+);
+CREATE TABLE IF NOT EXISTS removed (
+    user_id TEXT NOT NULL,
+    app     TEXT NOT NULL,
     PRIMARY KEY (user_id, app)
 );
 """
@@ -66,7 +59,6 @@ class Accounts:
         self.path = path
         self.admins = frozenset(admins)  # "provider:provider_id" strings
         self._clock = clock or (lambda: datetime.datetime.now(datetime.timezone.utc))
-        self._codes = {}  # pin -> hash of the code it was last seen with
 
     def _read(self, query, arguments=()):
         """Rows for a query, or none at all while the file does not exist yet."""
@@ -129,48 +121,11 @@ class Accounts:
         marks = ",".join("?" * len(wanted))
         return dict(self._read(f"SELECT id, display_name FROM users WHERE id IN ({marks})", wanted))
 
-    # Grants: this person has used this pin with its code. Each records (as a
-    # hash) the code it was earned with, and counts only while that is still
-    # the pin's code. `earned` is the pin's current access-cookie value.
-
-    def code_is(self, app, earned):
-        """Note the code a pin has now. The first time it differs from the one
-        last seen, every grant for that pin is deleted, so changing a code back
-        later revives nothing."""
-        current = _digest(earned)
-        if self._codes.get(app) == current:
-            return
-        rows = self._read("SELECT code_hash FROM codes WHERE app = ?", (app,))
-        if not rows or rows[0][0] != current:
-            with db.transaction(self.path, write=True, schema=SCHEMA) as connection:
-                connection.execute("DELETE FROM grants WHERE app = ?", (app,))
-                connection.execute(
-                    "INSERT INTO codes (app, code_hash) VALUES (?, ?) "
-                    "ON CONFLICT (app) DO UPDATE SET code_hash = excluded.code_hash", (app, current))
-        self._codes[app] = current
-
-    def granted(self, user_id, app, earned):
-        rows = self._read("SELECT code_hash FROM grants WHERE user_id = ? AND app = ?", (user_id, app))
-        return bool(rows) and secrets.compare_digest(rows[0][0], _digest(earned))
-
-    def grants_of(self, user_id):
-        """The pins this person holds a grant for."""
-        return [row[0] for row in self._read(
-            "SELECT app FROM grants WHERE user_id = ? ORDER BY app LIMIT 100", (user_id,))]
-
-    def grant(self, user_id, app, earned):
-        if self.granted(user_id, app, earned):
-            return
-        code_hash = _digest(earned)
-        with db.transaction(self.path, write=True, schema=SCHEMA) as connection:
-            connection.execute(
-                "INSERT INTO grants (user_id, app, code_hash, granted) VALUES (?, ?, ?, ?) "
-                "ON CONFLICT (user_id, app) DO UPDATE SET code_hash = excluded.code_hash, "
-                "granted = excluded.granted",
-                (user_id, app, code_hash, _stamp(self._clock())))
-
-    # Readers: an admin put this person on this pin's list. Unlike a grant it
-    # depends on no code, and it lasts until an admin takes it back.
+    # Readers: the people on a pin's list. An admin puts a person there, and so
+    # does the person, by using the pin's code while signed in. Either way it
+    # depends on no code afterwards and lasts until an admin takes it back.
+    # `removed` remembers that an admin did, so that the code a person still
+    # holds does not quietly put them back; only an admin's word does.
 
     def people(self, limit=500, also=()):
         """Accounts the host has seen, the most recently signed in first, and
@@ -193,16 +148,41 @@ class Accounts:
         """Every (user id, pin) pair on a list."""
         return set(self._read("SELECT user_id, app FROM readers LIMIT 50000"))
 
-    def share(self, user_id, app):
-        """Put a person on a pin's list. False if the host has never seen them."""
+    def reads_of(self, user_id):
+        """The pins whose list this person is on."""
+        return [row[0] for row in self._read(
+            "SELECT app FROM readers WHERE user_id = ? ORDER BY app LIMIT 100", (user_id,))]
+
+    def _list(self, user_id, app, unless_removed):
         with db.transaction(self.path, write=True, schema=SCHEMA) as connection:
             if connection.execute("SELECT 1 FROM users WHERE id = ?", (user_id,)).fetchone() is None:
+                return False
+            # Asked again inside the write, in case an admin removed them just now.
+            if unless_removed and connection.execute(
+                    "SELECT 1 FROM removed WHERE user_id = ? AND app = ?", (user_id, app)).fetchone():
                 return False
             connection.execute(
                 "INSERT INTO readers (user_id, app, added) VALUES (?, ?, ?) "
                 "ON CONFLICT (user_id, app) DO NOTHING", (user_id, app, _stamp(self._clock())))
         return True
 
+    def share(self, user_id, app):
+        """An admin puts a person on a pin's list. False if the host has never
+        seen them."""
+        return self._list(user_id, app, unless_removed=False)
+
+    def earn(self, user_id, app):
+        """A person used the pin's code while signed in: they go on its list,
+        unless an admin took them off it. Asked on every such request, so the
+        usual answer (no) costs a read and not a write."""
+        if self._read("SELECT 1 FROM removed WHERE user_id = ? AND app = ?", (user_id, app)):
+            return False
+        return self._list(user_id, app, unless_removed=True)
+
     def unshare(self, user_id, app):
+        """An admin takes a person off a pin's list, and the code no longer
+        puts them back."""
         with db.transaction(self.path, write=True, schema=SCHEMA) as connection:
             connection.execute("DELETE FROM readers WHERE user_id = ? AND app = ?", (user_id, app))
+            connection.execute("INSERT INTO removed (user_id, app) VALUES (?, ?) "
+                               "ON CONFLICT (user_id, app) DO NOTHING", (user_id, app))

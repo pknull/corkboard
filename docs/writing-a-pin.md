@@ -67,9 +67,10 @@ The combinations of `read` and `write`:
 
 A code lets in anyone who has it. `people` lets in one account at a time: the
 board's admin gives and takes back access at `/_host/people`, choosing from the
-accounts that have signed in. A pin behind a code has such a list as well, so a
-person can be let in without being told the code. The list is not part of the
-pin's folder and survives replacing it.
+accounts that have signed in. A pin behind a code has such a list as well: a
+person can be put on it without being told the code, and anyone who enters the
+code while signed in joins it. The list is not part of the pin's folder and
+survives replacing it and changing its code.
 
 ## A page made elsewhere
 
@@ -317,9 +318,10 @@ within a second; nothing restarts.
   folder stands: new files beside the old manifest are served as the old
   manifest says, which matters most when an ordinary pin becomes a sandboxed
   one. Records are kept; they live in
-  the data directory, not in the folder. Changing `code` ends the access of
-  every visitor who got in by the code, until they enter the new one; people
-  on the pin's list keep theirs.
+  the data directory, not in the folder. Changing `code` turns away every
+  browser that only holds the old code, until the new one is entered there.
+  People on the pin's list keep their access, and that includes everyone who
+  entered a code while signed in.
 - **Unpinning** is removing the folder from the apps directory. Its records
   stay in `<data>/<name>/app.db` until that is removed too, and its list of
   people stays until an admin clears it at `/_host/people`.

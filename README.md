@@ -156,21 +156,24 @@ Each provider's client secret is a file, `<secrets>/providers/<name>`, and is
 never in a repository. Without `--config` nobody can sign in, so nothing can be
 written; reading still works.
 
-Access to a pin behind a code is remembered in two ways:
+A code is the way into a pin, not what keeps a person in it. Access to a pin
+behind a code is remembered in two ways:
 
 - The browser keeps an access cookie for that pin once the code is entered.
+  The cookie is made from the code, so it lasts only as long as that code.
 - When a signed-in person uses a browser that holds that cookie, their account
-  is given the pin too, and from then on signing in lets them in from any
-  device.
+  goes on the pin's list of people (below). From then on signing in lets them
+  in from any device, whatever the pin's code becomes.
 
-Anyone at a browser holding a pin's access cookie has that pin, and can give it
-to an account by signing in there. That is the same reach the cookie itself
-has; it is worth knowing on a shared computer. Signing out removes, on that
-browser, the access to every pin the account holds.
+Anyone at a browser holding a pin's access cookie has that pin, and can put an
+account on its list by signing in there. That is the same reach the cookie
+itself has; it is worth knowing on a shared computer. Signing out removes, on
+that browser, the cookie of every pin the account is listed on.
 
-Changing a pin's code ends every cookie and every access an account earned
-with the code, for good: changing the code back later revives nothing. It does
-not touch the pin's list of people (below) or an admin's access.
+Changing a pin's code decides who can enter from then on. It turns away every
+browser that only holds the old code, and it does not touch anyone on the
+pin's list. To close a pin to one person, remove them on the People page; to
+close a code that has spread, change it.
 
 ## People
 
@@ -185,8 +188,12 @@ public; one click gives or takes back one account's access to one pin.
 - The list is looked up on every request and leaves nothing in the browser, so
   taking someone off it holds from their next request.
 - It works for `read: people` and for `read: code` alike. On a pin behind a
-  code, either the code or the list gets someone in, and an account that also
-  knows the code keeps that way in after leaving the list.
+  code, either the code or the list gets someone in, and whoever enters the
+  code while signed in appears on the list without being added.
+- Someone you remove is not put back by a code they still hold, only by you.
+  While the code is unchanged they can still open the page with it; change
+  the code to end that.
+- A pin that stops having a code keeps the people already on its list.
 - The list lives in the board's data (`host.db`), not in the pin's folder:
   replacing or re-pinning a folder leaves it alone, and so does unpinning. A
   new pin put up under an old name starts with the old name's list, so the

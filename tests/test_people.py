@@ -80,6 +80,25 @@ class AccountsTests(TempDirCase):
         self.accounts.unshare(mara["id"], "notes")
         self.assertEqual(self.accounts.readers(), {(mara["id"], "plans"), (odo["id"], "notes")})
 
+    def test_the_code_lists_a_person_until_an_admin_says_otherwise(self):
+        mara, _ = self.accounts.sign_in("fake", "1", "Mara")
+        self.accounts.earn(mara["id"], "plans")
+        self.assertTrue(self.accounts.reads(mara["id"], "plans"))
+        self.assertEqual(self.accounts.reads_of(mara["id"]), ["plans"])
+        self.accounts.unshare(mara["id"], "plans")
+        self.accounts.earn(mara["id"], "plans")          # the code alone does not undo a removal
+        self.assertFalse(self.accounts.reads(mara["id"], "plans"))
+        self.accounts.earn(mara["id"], "notes")          # which was about one pin
+        self.assertTrue(self.accounts.reads(mara["id"], "notes"))
+        self.assertTrue(self.accounts.share(mara["id"], "plans"))  # an admin's word does
+        self.accounts.unshare(mara["id"], "plans")
+        self.assertTrue(self.accounts.share(mara["id"], "plans"))
+        self.accounts.unshare(mara["id"], "notes")
+        self.accounts.earn(mara["id"], "plans")
+        self.assertEqual(self.accounts.reads_of(mara["id"]), ["plans"])
+        self.accounts.earn("u_invented", "plans")        # nobody the board has seen
+        self.assertEqual(self.accounts.readers(), {(mara["id"], "plans")})
+
     def test_only_an_account_the_board_has_seen_can_be_added(self):
         self.accounts.sign_in("fake", "1", "Mara")
         self.assertFalse(self.accounts.share("u_invented", "notes"))
@@ -267,6 +286,62 @@ class GateTests(PeopleCase):
         self.assertEqual(post(self.odo_cookie)[0], 403)
         self.share(self.mara, "log")
         self.assertEqual(post(self.mara_cookie)[0], 201)
+
+
+class CodeTests(PeopleCase):
+    """The code is the way in. Who is in is the list."""
+
+    def enter_plans(self, code=CODE):
+        return self.cookie_from(self.enter("plans", code)[1])
+
+    def recode(self, code):
+        write_app(self.apps, "plans", {"title": "Plans & more", "read": "code", "code": code},
+                  {"index.html": PLANS})
+
+    def test_entering_the_code_signed_in_puts_the_account_on_the_list(self):
+        access = self.enter_plans()
+        self.assertEqual(self.host.accounts.readers(), set())      # a browser alone lists nobody
+        self.get("/plans/", access)
+        self.assertEqual(self.host.accounts.readers(), set())
+        self.assertEqual(self.get("/plans/", access + "; " + self.mara_cookie)[2].decode(), PLANS)
+        self.assertEqual(self.host.accounts.readers(), {(self.mara["id"], "plans")})
+        self.assertEqual(self.get("/plans/", self.mara_cookie)[2].decode(), PLANS)   # any device now
+        cells = AdminPageTests.cells(self, self.get("/_host/people", self.root_cookie)[2].decode())
+        self.assertEqual(cells[("plans", self.mara["id"])], "remove")
+
+    def test_a_new_code_keeps_the_people_and_turns_away_the_browsers(self):
+        access = self.enter_plans()
+        self.get("/plans/", access + "; " + self.mara_cookie)
+        self.recode("a-second-code-entirely")
+        self.assertEqual(self.get("/plans/", self.mara_cookie)[2].decode(), PLANS)
+        self.assertIn("Access code needed", self.get("/plans/", access)[2].decode())
+        self.assertIn("Access code needed", self.get("/plans/", access + "; " + self.odo_cookie)[2].decode())
+        self.assertEqual(self.enter("plans", CODE)[0], 403)
+        self.assertEqual(self.get("/plans/", self.enter_plans("a-second-code-entirely"))[2].decode(), PLANS)
+        self.assertEqual(self.host.accounts.readers(), {(self.mara["id"], "plans")})
+
+    def test_a_removed_person_is_not_put_back_by_the_code_they_still_hold(self):
+        access = self.enter_plans()
+        both = access + "; " + self.mara_cookie
+        self.get("/plans/", both)
+        self.assertEqual(self.change(self.root_cookie, "plans", self.mara["id"], "remove")[0], 303)
+        self.assertEqual(self.get("/plans/", both)[2].decode(), PLANS)   # the code still opens the page
+        self.assertEqual(self.host.accounts.readers(), set())           # and lists them no more
+        self.assertIn("Access code needed", self.get("/plans/", self.mara_cookie)[2].decode())
+        self.recode("a-second-code-entirely")
+        self.assertIn("Access code needed", self.get("/plans/", both)[2].decode())   # now they are out
+        self.assertEqual(self.change(self.root_cookie, "plans", self.mara["id"], "give")[0], 303)
+        self.assertEqual(self.get("/plans/", self.mara_cookie)[2].decode(), PLANS)
+
+    def test_a_pin_that_drops_its_code_keeps_its_people(self):
+        self.get("/plans/", self.enter_plans() + "; " + self.mara_cookie)
+        write_app(self.apps, "plans", {"title": "Plans & more", "read": "people"}, {"index.html": PLANS})
+        self.assertEqual(self.get("/plans/", self.mara_cookie)[2].decode(), PLANS)
+        self.assertIn("You do not have access", self.get("/plans/", self.odo_cookie)[2].decode())
+
+    def test_an_admin_is_not_listed_by_passing_through(self):
+        self.get("/plans/", self.enter_plans() + "; " + self.root_cookie)
+        self.assertEqual(self.host.accounts.readers(), set())
 
 
 class AdminPageTests(PeopleCase):

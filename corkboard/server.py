@@ -286,7 +286,6 @@ class Handler(BaseHTTPRequestHandler):
         self.host = self.server.host
         self.timeout = self.host.read_deadline
         self._body_read = False
-        self._extra_headers = []
         self._policy = CSP
         self._person = None
         self._person_known = False
@@ -392,7 +391,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", reply.content_type)
         self.send_header("Content-Length", str(len(reply.body)))
         self.send_header("Cache-Control", CACHE[reply.cache])
-        for name, value in reply.headers + self._extra_headers:
+        for name, value in reply.headers:
             self.send_header(name, value)
         self.end_headers()
         if method != "HEAD" and reply.status != 304:
@@ -425,11 +424,15 @@ class Handler(BaseHTTPRequestHandler):
         return self._person
 
     def _passes_gate(self, app):
-        """Whether this request may read the pin. An admin, and anyone an admin
-        put on the pin's list, reads it by being signed in: that is looked up on
-        every request and leaves nothing in the browser, so taking someone off
-        the list holds from their next request. A visitor who entered the code
-        while signed in is let through on any device by signing in."""
+        """Whether this request may read the pin. An admin, and anyone on the
+        pin's list, reads it by being signed in: that is looked up on every
+        request and leaves nothing in the browser, so taking someone off the
+        list holds from their next request.
+
+        A code is the way in, not what keeps a person in. A browser that
+        entered it holds a cookie made from that code, which a new code ends.
+        A signed-in person at such a browser goes on the pin's list, and from
+        then on a new code is nothing to them."""
         spec = app.manifest
         if spec["read"] == "public":
             return True
@@ -438,25 +441,14 @@ class Handler(BaseHTTPRequestHandler):
             return True
         if spec["read"] != "code":
             return False
-        earned = gate.access_value(self.host.key, app.name, spec["code"])
-        grants_usable = me is not None
-        if grants_usable:
+        if not gate.has_access(self.host.key, app.name, spec["code"], self.headers.get_all("Cookie") or []):
+            return False
+        if me is not None:
             try:
-                self.host.accounts.code_is(app.name, earned)
+                self.host.accounts.earn(me["id"], app.name)
             except db.Unavailable:
-                grants_usable = False  # remembering across devices is a convenience
-        if gate.has_access(self.host.key, app.name, spec["code"], self.headers.get_all("Cookie") or []):
-            if grants_usable:
-                try:
-                    self.host.accounts.grant(me["id"], app.name, earned)
-                except db.Unavailable:
-                    pass
-            return True
-        if grants_usable and self.host.accounts.granted(me["id"], app.name, earned):
-            self._extra_headers.append(("Set-Cookie", gate.set_cookie(
-                self.host.key, app.name, spec["code"], self.host.secure_cookies)))
-            return True
-        return False
+                pass  # being remembered is a convenience; the code still opens the page
+        return True
 
     def _from_this_site(self):
         """Whether a change was sent by a page of this host. Browsers always
@@ -716,9 +708,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.host.accounts.sign_out(token)
             reply = json_reply(200, {"signed_out": True}).with_header(
                 "Set-Cookie", signin.cookie(signin.SESSION_COOKIE, "", 0, "/", self.host.secure_cookies))
-            # Signing out also takes back, on this browser, the access to the
-            # pins this person's sign-in opened.
-            for pin in (self.host.accounts.grants_of(me["id"]) if me else []):
+            # Signing out also takes back, on this browser, the code's cookie
+            # for each pin this person is on the list of: at a shared computer
+            # the next person does not inherit the page.
+            for pin in (self.host.accounts.reads_of(me["id"]) if me else []):
                 reply.with_header("Set-Cookie", signin.cookie(
                     gate.cookie_name(pin), "", 0, f"/{pin}/", self.host.secure_cookies))
             raise reply

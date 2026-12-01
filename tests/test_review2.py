@@ -148,14 +148,12 @@ class SignOutTests(SignInCase):
 
     def test_signing_out_takes_back_the_access_the_sign_in_opened(self):
         session, _ = self.sign_in({"id": "1", "username": "Bram"})
-        self.get("/board/", session + "; " + self.enter())              # the grant is recorded
-        minted = self.get("/board/", session)[1]["set-cookie"].split(";", 1)[0]  # another device
+        self.get("/board/", session + "; " + self.enter())              # this puts Bram on the pin's list
         status, headers, _ = self.request("POST", "/_host/logout", None, {"Cookie": session, "Origin": self.public})
         cleared = [line for line in headers["set-cookie"].split("\n") if line.startswith("cb_access_board=;")]
         self.assertEqual(len(cleared), 1, headers["set-cookie"])
         self.assertIn("path=/board/", cleared[0].lower())
         self.assertIn("max-age=0", cleared[0].lower())
-        self.assertTrue(minted.startswith("cb_access_board="))
 
     def test_signing_out_needs_this_sites_origin_and_refuses_none_at_all(self):
         session, _ = self.sign_in({"id": "1", "username": "Bram"})
@@ -171,22 +169,20 @@ class SignOutTests(SignInCase):
             self.assertNotIn(access.split("=", 1)[1].encode(), handle.read())
         db = sqlite3.connect(path)
         self.addCleanup(db.close)
-        stored = db.execute("SELECT code_hash FROM grants").fetchall()
-        self.assertEqual(len(stored), 1)
-        self.assertEqual(self.state("cb_access_board=" + stored[0][0], "board")[0], 401)
+        self.assertEqual(len(db.execute("SELECT user_id FROM readers WHERE app = 'board'").fetchall()), 1)
         for name in ("host.db", "host.key", os.path.join("board", "app.db")):
             target = os.path.join(self.data, name)
             if os.path.exists(target):
                 self.assertEqual(stat.S_IMODE(os.stat(target).st_mode), 0o600, name)
 
-    def test_changing_a_code_and_back_revives_nothing(self):
+    def test_changing_a_code_closes_it_to_browsers_and_not_to_people(self):
         session, _ = self.sign_in({"id": "1", "username": "Bram"})
-        self.get("/board/", session + "; " + self.enter())
+        access = self.enter()
+        self.get("/board/", session + "; " + access)
         self.assertEqual(self.state(session, "board")[0], 200)
         write_app(self.apps, "board", dict(BOARD, code="another-code-now"))
-        self.assertEqual(self.state(session, "board")[0], 401)
-        write_app(self.apps, "board", BOARD)
-        self.assertEqual(self.state(session, "board")[0], 401)
+        self.assertEqual(self.state(session, "board")[0], 200)   # Bram is on the list
+        self.assertEqual(self.state(access, "board")[0], 401)    # a browser that only held the old code
 
     def test_reading_never_creates_the_accounts_file(self):
         self.get("/board/", "cb_session=junk")
@@ -207,12 +203,9 @@ class SignOutTests(SignInCase):
             return real(path, write, schema)
         database.transaction = read_only
         self.addCleanup(setattr, database, "transaction", real)
-        self.assertEqual(self.get("/board/", session + "; " + access)[0], 200)   # recording Bram's grant fails
+        self.assertEqual(self.get("/board/", session + "; " + access)[0], 200)   # listing Bram fails
         self.assertEqual(self.state(session + "; " + access, "board")[0], 200)
-        database.transaction = real
-        self.host.accounts._codes.clear()
-        database.transaction = read_only                                           # noting the code fails
-        self.assertEqual(self.get("/board/", session + "; " + access)[0], 200)
+        self.assertEqual(self.state(session, "board")[0], 401)                    # so nothing was remembered
 
     def test_sessions_last_thirty_days_and_old_ones_are_swept(self):
         session, headers = self.sign_in({"id": "1", "username": "Bram"})
@@ -373,18 +366,6 @@ class TextTests(unittest.TestCase):
     def test_half_a_character_is_dropped_not_fatal(self):
         self.assertEqual(records.clean(self.SPEC, {"name": "abc\ud800"})["name"], "abc")
         json.dumps(records.clean(self.SPEC, {"name": "a\udfffb"}), ensure_ascii=False).encode("utf-8")
-
-
-class GrantContractTests(TempDirCase):
-    def test_a_grant_counts_only_for_the_value_it_was_earned_with(self):
-        from corkboard.accounts import Accounts
-        accounts = Accounts(os.path.join(self.data, "host.db"))
-        accounts.grant("u_1", "board", "value-for-the-first-code")
-        self.assertTrue(accounts.granted("u_1", "board", "value-for-the-first-code"))
-        self.assertFalse(accounts.granted("u_1", "board", "value-for-another-code"))
-        self.assertFalse(accounts.granted("u_2", "board", "value-for-the-first-code"))
-        self.assertFalse(accounts.granted("u_1", "other", "value-for-the-first-code"))
-        self.assertEqual(accounts.grants_of("u_1"), ["board"])
 
 
 class ManifestFixTests(unittest.TestCase):
