@@ -138,7 +138,8 @@ reply to `state` stays small. A collection cannot be named `state`.
 
 People sign in through an outside provider; the host keeps no passwords and no
 email addresses, only the provider's name, its id for the person and a display
-name. Google and Discord are built in and need only a client id:
+name. Google, Discord and GitHub are built in and need only a client id in the
+config, with the client secret kept separately:
 
 ```
 python3 -m corkboard --apps DIR --data DIR --config host.json --secrets DIR
@@ -149,12 +150,23 @@ python3 -m corkboard --apps DIR --data DIR --config host.json --secrets DIR
 | Key | Meaning |
 |---|---|
 | `public_url` | The address visitors use, `https://...` with no path. The provider sends people back to `<public_url>/_host/callback/<provider>`; register exactly that with the provider. |
-| `providers` | One entry per provider. For `google` and `discord`, `{"client_id": "..."}`. Any other provider gives all of `label`, `client_id`, `authorize_url`, `token_url`, `userinfo_url`, `scope`, `id_field`, `name_fields`. |
+| `providers` | One entry per provider. For `google`, `discord` and `github`, `{"client_id": "..."}`. Any other provider gives all of `label`, `client_id`, `authorize_url`, `token_url`, `userinfo_url`, `scope`, `id_field`, `name_fields`. `scope` may be empty when a provider needs no additional permissions. |
 | `admins` | People who may edit or remove any entry, read every pin, and keep each pin's list of people, as `"provider:id"`. |
 
 Each provider's client secret is a file, `<secrets>/providers/<name>`, and is
 never in a repository. Without `--config` nobody can sign in, so nothing can be
 written; reading still works.
+
+For GitHub, [register an OAuth app](https://github.com/settings/applications/new)
+with the board's `public_url` as its homepage and
+`<public_url>/_host/callback/github` as its authorization callback. Add
+`"github": {"client_id": "..."}` to `providers` and put its client secret in
+`<secrets>/providers/github`. Restart the host after changing its configuration.
+The preset requests no additional scopes: GitHub's public profile supplies the
+numeric account id and display name, falling back to the login name. It needs
+no private repository or email access. See GitHub's
+[OAuth flow](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps)
+and [scope definitions](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps).
 
 A code is the way into a pin, not what keeps a person in it. Access to a pin
 behind a code is remembered in two ways:

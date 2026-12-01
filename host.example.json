@@ -3,6 +3,7 @@
   "admins": ["discord:000000000000000000"],
   "providers": {
     "google": {"client_id": "your-client-id.apps.googleusercontent.com"},
-    "discord": {"client_id": "000000000000000000"}
+    "discord": {"client_id": "000000000000000000"},
+    "github": {"client_id": "your-github-client-id"}
   }
 }

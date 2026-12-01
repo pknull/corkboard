@@ -48,6 +48,15 @@ PRESETS = {
         "id_field": "id",
         "name_fields": ["global_name", "username"],
     },
+    "github": {
+        "label": "GitHub",
+        "authorize_url": "https://github.com/login/oauth/authorize",
+        "token_url": "https://github.com/login/oauth/access_token",
+        "userinfo_url": "https://api.github.com/user",
+        "scope": "",  # the public profile is enough to identify an account
+        "id_field": "id",
+        "name_fields": ["name", "login"],
+    },
 }
 PROVIDER_KEYS = ("label", "client_id", "authorize_url", "token_url", "userinfo_url", "scope",
                  "id_field", "name_fields")
@@ -105,9 +114,11 @@ def load_config(path, secrets_dir):
             raise ConfigError(f"provider {name}: {missing[0]} is required")
         for key in ("authorize_url", "token_url", "userinfo_url"):
             _check_url(spec[key], f"provider {name}: {key}")
-        for key in ("label", "client_id", "scope", "id_field"):
+        for key in ("label", "client_id", "id_field"):
             if not isinstance(spec[key], str) or not spec[key]:
                 raise ConfigError(f"provider {name}: {key} must be text")
+        if not isinstance(spec["scope"], str):
+            raise ConfigError(f"provider {name}: scope must be text")
         fields = spec["name_fields"]
         if not isinstance(fields, list) or not fields or not all(isinstance(f, str) for f in fields):
             raise ConfigError(f"provider {name}: name_fields must be a list of field names")

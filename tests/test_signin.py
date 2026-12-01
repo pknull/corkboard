@@ -6,6 +6,7 @@ import os
 import threading
 import time
 import urllib.parse
+from unittest import mock
 
 from corkboard import signin
 from corkboard.accounts import Accounts
@@ -109,6 +110,8 @@ class FakeProvider:
 
 
 class SignInCase(ServerCase):
+    provider_name = "fake"
+
     def setUp(self):
         self.fake = FakeProvider()
         self.addCleanup(self.fake.close)
@@ -127,7 +130,7 @@ class SignInCase(ServerCase):
             "answers": {"one_per_user": True, "fields": {"yes": {"type": "bool"}}}}})
 
     def start(self, next_path="/poll/"):
-        status, headers, _ = self.get("/_host/login/fake?next=" + urllib.parse.quote(next_path, safe=""))
+        status, headers, _ = self.get(f"/_host/login/{self.provider_name}?next=" + urllib.parse.quote(next_path, safe=""))
         self.assertEqual(status, 303)
         return headers["location"], headers["set-cookie"].split(";", 1)[0], headers["set-cookie"]
 
@@ -135,7 +138,7 @@ class SignInCase(ServerCase):
         location, note, _ = self.start(next_path)
         code, query = self.fake.approve(location, profile)
         status, headers, body = self.get(
-            "/_host/callback/fake?" + urllib.parse.urlencode({"code": code, "state": query["state"]}), note)
+            f"/_host/callback/{self.provider_name}?" + urllib.parse.urlencode({"code": code, "state": query["state"]}), note)
         self.assertEqual(status, 303, body)
         session = [part.split(";", 1)[0] for part in self.all_cookies(headers) if part.startswith("cb_session=")]
         return session[0], headers
@@ -249,6 +252,43 @@ class FlowTests(SignInCase):
         self.assertNotIn(session.split("=", 1)[1], joined)
         self.assertNotIn("code-", joined)
         self.assertNotIn("tok-", joined)
+
+
+class GitHubTests(SignInCase):
+    provider_name = "github"
+
+    def setUp(self):
+        super().setUp()
+        self.host.providers = {"github": dict(signin.PRESETS["github"],
+            name="github", client_id="client-1", client_secret=SECRET,
+            token_url=self.fake.url + "/login/oauth/access_token",
+            userinfo_url=self.fake.url + "/user")}
+
+    def test_sign_in_requests_no_extra_scope_and_keeps_pkce(self):
+        location, _, _ = self.start()
+        self.assertTrue(location.startswith("https://github.com/login/oauth/authorize?"))
+        query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(location).query, keep_blank_values=True))
+        self.assertEqual(query["scope"], "")
+        self.assertEqual(query["redirect_uri"], self.public + "/_host/callback/github")
+        self.assertEqual(query["code_challenge_method"], "S256")
+        self.assertEqual(len(query["code_challenge"]), 43)
+        with mock.patch.object(signin, "_fetch_json", wraps=signin._fetch_json) as fetch:
+            session, _ = self.sign_in({"id": 123456, "name": "Bram", "login": "bram"})
+        self.assertEqual(self.state(session)[1]["me"]["name"], "Bram")
+        token_request, profile_request = [call.args[0] for call in fetch.call_args_list]
+        self.assertEqual(token_request.get_header("Accept"), "application/json")
+        self.assertEqual(profile_request.get_header("User-agent"), "corkboard")
+        self.assertTrue(profile_request.get_header("Authorization").startswith("Bearer "))
+        self.assertTrue(self.fake.token_requests[-1]["code_verifier"])
+
+    def test_login_is_a_fallback_and_renaming_keeps_the_same_account(self):
+        session, _ = self.sign_in({"id": 123456, "name": None, "login": "bram"})
+        first = self.state(session)[1]["me"]
+        self.assertEqual(first["name"], "bram")
+        session, _ = self.sign_in({"id": 123456, "name": "  ", "login": "new-login"})
+        second = self.state(session)[1]["me"]
+        self.assertEqual(second["name"], "new-login")
+        self.assertEqual(first["id"], second["id"])
 
 
 class RefusalTests(SignInCase):
@@ -426,7 +466,7 @@ class ConfigTests(TempDirCase):
             handle.write(config if isinstance(config, str) else json.dumps(config))
         secrets_dir = os.path.join(self.root, "secrets")
         os.makedirs(os.path.join(secrets_dir, "providers"), exist_ok=True)
-        for name in ("google", "discord", "custom"):
+        for name in ("google", "discord", "github", "custom"):
             target = os.path.join(secrets_dir, "providers", name)
             if secret is None:
                 if os.path.exists(target):
@@ -462,6 +502,24 @@ class ConfigTests(TempDirCase):
         self.refuse(dict(good, providers={"google": {"client_id": "a", "token_url": "http://evil.example/t"}}), "https")
         self.refuse(good, "client secret", secret=None)
         self.refuse(good, "empty", secret="  \n")
+
+    def test_github_needs_only_a_client_id_and_secret(self):
+        config = self.load({"public_url": "https://board.example", "providers": {
+            "github": {"client_id": "github-client"}}})
+        provider = config["providers"]["github"]
+        self.assertEqual(provider["authorize_url"], "https://github.com/login/oauth/authorize")
+        self.assertEqual(provider["token_url"], "https://github.com/login/oauth/access_token")
+        self.assertEqual(provider["userinfo_url"], "https://api.github.com/user")
+        self.assertEqual(provider["scope"], "")
+        self.assertEqual(provider["client_secret"], "s3cret")
+
+    def test_github_refuses_missing_secrets_and_nontext_scopes(self):
+        good = {"public_url": "https://board.example", "providers": {"github": {"client_id": "abc"}}}
+        self.refuse(good, "client secret", secret=None)
+        self.refuse(good, "empty", secret="  \n")
+        for scope in (None, [], 1):
+            with self.subTest(scope=scope):
+                self.refuse(dict(good, providers={"github": {"client_id": "abc", "scope": scope}}), "scope")
 
 
 if __name__ == "__main__":
