@@ -28,10 +28,19 @@ main > form button { justify-self: start; margin-top: var(--cb-space-2); }
 .problem { color: var(--cb-danger); margin: 0 0 var(--cb-space-3); }
 .or { margin-top: var(--cb-space-6); padding-top: var(--cb-space-4); border-top: 1px solid var(--cb-border); }
 
-/* The People page. On a narrow screen the table scrolls sideways on its own. */
-.people { display: block; width: 100%; overflow-x: auto; font-size: var(--cb-size-sm); }
-.people th, .people td { min-width: 9rem; }
+/* The People page. On a narrow screen the box around the table scrolls
+   sideways; the table itself stays a table. Its buttons are many and equal,
+   so none is the accent: taking access away is marked as a removal. */
+.people-scroll { overflow-x: auto; margin: 0 0 var(--cb-space-5); }
+.people { width: 100%; margin: 0; font-size: var(--cb-size-sm); }
 .people th span { display: block; font-weight: normal; color: var(--cb-muted); }
 .people form { display: block; margin: 0 0 var(--cb-space-1); }
-.people button { padding: 0.2rem 0.6rem; font-size: var(--cb-size-sm); }
+.people button {
+  padding: 0.2rem 0.6rem;
+  background: var(--cb-surface-raised);
+  color: var(--cb-text);
+  border-color: var(--cb-control-border);
+  font-size: var(--cb-size-sm);
+}
+.people button.cb-remove { background: transparent; color: var(--cb-danger); border-color: var(--cb-danger); }
 .people .has { white-space: nowrap; color: var(--cb-success); font-weight: 600; }

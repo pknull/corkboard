@@ -157,5 +157,19 @@ class BoardPagesTests(ServerCase):
             self.assertEqual(page.count('class="cb-provider"'), 2)
 
 
+    def test_the_people_page_marks_what_takes_access_away_and_scrolls_on_its_own(self):
+        class Pin:
+            name = "named"
+            manifest = {"title": "Named", "read": "people", "write": "people"}
+        person = {"id": "u_1", "name": "Bram", "provider": "dev", "provider_id": "2", "admin": False,
+                  "created": "2026-12-01", "last_seen": "2026-12-01"}
+        readers, writers = {("u_1", "named")}, set()
+        page = server.people_page([person], [Pin()], [], readers, writers, {}, False)
+        self.assertIn('<button type="submit" class="cb-remove">Remove</button>', page)
+        self.assertIn('<button type="submit">Let write</button>', page)
+        # The table stays a table, for screen readers; a box around it scrolls sideways.
+        self.assertIn('<div class="people-scroll">\n<table class="people">', page)
+        self.assertIn("</table>\n</div>", page)
+
 if __name__ == "__main__":
     unittest.main()

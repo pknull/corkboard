@@ -243,11 +243,12 @@ def people_page(people, pins, gone, readers, writers, providers, capped):
             label = (providers.get(person["provider"]) or {}).get("label", person["provider"])
 
             def button(name, access, before, word):
+                taking = ' class="cb-remove"' if access in ("remove", "nowrite") else ""
                 return ('<form method="post" action="/_host/people">'
                         f'<input type="hidden" name="pin" value="{html.escape(name)}">'
                         f'<input type="hidden" name="user" value="{html.escape(person["id"])}">'
                         f'<input type="hidden" name="access" value="{access}">'
-                        f'{before}<button type="submit">{word}</button></form>')
+                        f'{before}<button type="submit"{taking}>{word}</button></form>')
             cells = []
             for name, reading_kept, writing_kept, here in columns:
                 always = person["admin"] and here
@@ -268,8 +269,8 @@ def people_page(people, pins, gone, readers, writers, providers, capped):
                         f'first seen {html.escape(person["created"][:10])}, '
                         f'last signed in {html.escape(person["last_seen"][:10])}</span></th>'
                         + "".join(cells) + "</tr>")
-        table = (f'<table class="people">\n<tr><th scope="col">Account</th>{head}</tr>\n'
-                 + "\n".join(rows) + "\n</table>")
+        table = (f'<div class="people-scroll">\n<table class="people">\n<tr><th scope="col">Account</th>{head}</tr>\n'
+                 + "\n".join(rows) + "\n</table>\n</div>")
     note = "<p>Only the most recently seen accounts are shown.</p>\n" if capped else ""
     return page("People", "<h1>People</h1>\n"
                 "<p>Everyone who has signed in to this board, against each page that keeps reading or "
