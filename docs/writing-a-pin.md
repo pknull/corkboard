@@ -45,14 +45,14 @@ and exits non-zero on any problem.
 | `description` | up to 200 characters | empty |
 | `read` | `public`: anyone. `code`: anyone who enters the code. `people`: only accounts an admin has given access | `public` |
 | `code` | 6 to 128 characters. Required with `read: code`, refused otherwise | |
-| `write` | `none`: nobody. `signin`: any signed-in person | `none` |
+| `write` | `none`: nobody. `signin`: any signed-in person who can read the pin. `people`: only accounts an admin has let write | `none` |
 | `listed` | `true` shows the title and description on the board's index, to everyone | `false` |
 | `expires` | `YYYY-MM-DD`. After that day (UTC) nothing can be added, changed or removed | never |
 | `sandbox` | `true` for a page made elsewhere, served outside the site; see below. Needs `write: none` and no collections | `false` |
 | `collections` | the data the pin stores, below | none |
 
-Unknown or repeated keys are refused. `write: signin` needs at least one
-collection.
+Unknown or repeated keys are refused. `write: signin` and `write: people` need
+at least one collection.
 
 The combinations of `read` and `write`:
 
@@ -64,6 +64,13 @@ The combinations of `read` and `write`:
 | `code` | `signin` | Code to get in; sign in to take part |
 | `people` | `none` | A private page for named people, read only |
 | `people` | `signin` | Named people only, who may also take part |
+| any | `people` | Read as its `read` says; only named people take part |
+
+`write: people` works with any `read`: a public page a few people post to, a
+page behind a code where only named accounts add entries, or a private page
+with fewer writers than readers. Nobody writes without an account, whatever
+the settings: there is no way to let everyone, or everyone with the code,
+add entries.
 
 A code lets in anyone who has it. `people` lets in one account at a time: the
 board's admin gives and takes back access at `/_host/people`, choosing from the
@@ -237,7 +244,7 @@ host.onState((state) => {
 |---|---|
 | `state.app` | the manifest, without the code |
 | `state.me` | `{id, name}`, or `null` when nobody is signed in |
-| `state.can_write` | whether this visitor is allowed to add records: signed in, on a pin that takes entries. It does not say there is room. A page that should hide its form when a collection is full compares the number of records with `state.app.collections.<name>.max` itself; otherwise the host refuses with "This list is full." |
+| `state.can_write` | whether this visitor is allowed to add records: signed in, on a pin that takes entries, and named for it where the pin has `write: people`. On such a pin show the form by this, not by `state.me`, or a signed-in reader gets a form the host then refuses. It does not say there is room. A page that should hide its form when a collection is full compares the number of records with `state.app.collections.<name>.max` itself; otherwise the host refuses with "This list is full." |
 | `state.providers` | `[{name, label}]`: the ways to sign in |
 | `state.records` | `{collection: [record, ...]}`, oldest first |
 

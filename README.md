@@ -39,7 +39,7 @@ Behind an access code:
 | `description` | text | empty |
 | `read` | `public`, `code`, `people` | `public` |
 | `code` | 6 to 128 characters; required when `read` is `code` | |
-| `write` | `none`, `signin` | `none` |
+| `write` | `none`, `signin`, `people` | `none` |
 | `listed` | `true` to appear on the index. This publishes the title and description to everyone, also for a pin behind a code. | `false` |
 | `expires` | a calendar date, `YYYY-MM-DD` | none |
 | `sandbox` | `true` for a page made elsewhere: served unchanged, outside the site | `false` |
@@ -177,10 +177,23 @@ close a code that has spread, change it.
 
 ## People
 
-An admin decides who reads a pin by account at `/_host/people`, which the index
-links for an admin. The page shows every account that has signed in to the
-board, with the provider it came through, against every pin that is not
-public; one click gives or takes back one account's access to one pin.
+Who may do what on a pin comes down to three kinds of visitor and two rights:
+
+| | Read | Write |
+|---|---|---|
+| Everyone | `read: public` | never |
+| Whoever holds the code | `read: code` | never |
+| Any signed-in account that can read | | `write: signin` |
+| Named accounts | `read: people` | `write: people` |
+
+Writing always belongs to an account: an entry has an owner, which is what
+lets a person withdraw their own and lets an admin see who wrote what.
+
+An admin names accounts at `/_host/people`, which the index links for an
+admin. The page shows every account that has signed in to the board, with the
+provider it came through, against every pin that keeps reading or writing to
+some people; one click gives or takes back one thing for one account on one
+pin.
 
 - Nothing is collected in advance. Someone who should get access signs in once
   (the pin's own page offers the links), is told they have no access yet, and
@@ -201,7 +214,13 @@ public; one click gives or takes back one account's access to one pin.
   clearing.
 - Display names are chosen by their owners and can repeat. Each row also shows
   the provider's id for the account, which is what `admins` names.
-- Admins read every pin without being on a list.
+- Admins read every pin without being on a list, and write on every pin that
+  takes entries.
+- Writing can be kept to named people as well: on a pin with `"write":
+  "people"` the page offers a second button per account, "Let write". Leave to
+  write is given only there, never earned: holding the code or being on the
+  reading list is not enough. Giving it also puts the account on the reading
+  list of a pin that is not public, and taking someone off that list ends it.
 - A change is accepted only from a page in the board's own origin, by the
   browser's own statement of where the request came from (`Sec-Fetch-Site`).
   A sandboxed pin's pages are outside that origin; an ordinary pin's script is

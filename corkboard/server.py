@@ -51,6 +51,9 @@ HTML = "text/html; charset=utf-8"
 PLAIN = "text/plain; charset=utf-8"
 MAX_FORM_BYTES = 1024
 MAX_PEOPLE = 500
+# What the People page can ask for, and how each is logged.
+PEOPLE_CHANGES = {"give": "gave reading to", "remove": "took reading and writing from",
+                  "write": "gave writing to", "nowrite": "took writing from"}
 LENGTH = re.compile(r"[0-9]{1,9}\Z")
 MAX_EXCHANGES = 8
 MAX_JSON_BYTES = 8192
@@ -213,37 +216,47 @@ def no_access_page(person):
                 '<p><a href="/">Back to the board</a></p>')
 
 
-def people_page(people, pins, gone, readers, providers, capped):
+def people_page(people, pins, gone, readers, writers, providers, capped):
     """The admin's page: every account the host has seen against every pin that
-    is not public. Each cell is one small form, so a change is one click and
-    needs no script. `gone` names lists whose pin is not there now (unpinned,
-    broken or made public): they are shown so that they can be cleared."""
+    keeps reading or writing to some people. Each button is one small form, so
+    a change is one click and needs no script. `gone` names lists whose pin is
+    not there now (unpinned, broken or opened up): they are shown so that they
+    can be cleared."""
     if not pins and not gone:
-        table = "<p>No pin is restricted, so there is nothing to share yet.</p>"
+        table = "<p>No pin keeps reading or writing to some people, so there is nothing to share yet.</p>"
     elif not people:
         table = "<p>Nobody has signed in yet.</p>"
     else:
-        head = "".join(f'<th scope="col"><a href="/{pin.name}/">{html.escape(pin.manifest["title"])}</a></th>'
-                       for pin in pins)
+        # A column: its name, whether reading and writing are kept to people, whether it is pinned.
+        columns = [(pin.name, pin.manifest["read"] != "public", pin.manifest["write"] == "people", True)
+                   for pin in pins] + [(name, False, False, False) for name in gone]
+        head = "".join(
+            f'<th scope="col"><a href="/{pin.name}/">{html.escape(pin.manifest["title"])}</a>'
+            f'<span>read: {pin.manifest["read"]}, write: {pin.manifest["write"]}</span></th>' for pin in pins)
         head += "".join(f'<th scope="col">{html.escape(name)} (not pinned)</th>' for name in gone)
         rows = []
         for person in people:
             label = (providers.get(person["provider"]) or {}).get("label", person["provider"])
+
+            def button(name, access, before, word):
+                return ('<form method="post" action="/_host/people">'
+                        f'<input type="hidden" name="pin" value="{html.escape(name)}">'
+                        f'<input type="hidden" name="user" value="{html.escape(person["id"])}">'
+                        f'<input type="hidden" name="access" value="{access}">'
+                        f'{before}<button type="submit">{word}</button></form>')
             cells = []
-            for name, here in [(pin.name, True) for pin in pins] + [(name, False) for name in gone]:
-                has = (person["id"], name) in readers
-                always = "admin, always" if person["admin"] and here else ""
-                if not has and (always or not here):
-                    cells.append(f"<td>{always}</td>")
-                    continue
-                cells.append(
-                    f'<td>{always}<form method="post" action="/_host/people">'
-                    f'<input type="hidden" name="pin" value="{html.escape(name)}">'
-                    f'<input type="hidden" name="user" value="{html.escape(person["id"])}">'
-                    f'<input type="hidden" name="access" value="{"remove" if has else "give"}">'
-                    + ('<span class="has">&#10003; on the list</span> <button type="submit">Remove</button>'
-                       if has else '<button type="submit">Give access</button>')
-                    + "</form></td>")
+            for name, reading_kept, writing_kept, here in columns:
+                always = person["admin"] and here
+                parts = ["admin, always"] if always else []
+                if (person["id"], name) in readers:
+                    parts.append(button(name, "remove", '<span class="has">&#10003; on the list</span> ', "Remove"))
+                elif reading_kept and not always:
+                    parts.append(button(name, "give", "", "Give access"))
+                if (person["id"], name) in writers:
+                    parts.append(button(name, "nowrite", '<span class="has">&#10003; can write</span> ', "Stop"))
+                elif writing_kept and not always:
+                    parts.append(button(name, "write", "", "Let write"))
+                cells.append("<td>" + "".join(parts) + "</td>")
             # Names are chosen by their owners and may repeat: the provider's id
             # (what "admins" in the host's config names) tells two apart.
             rows.append(f'<tr><th scope="row">{html.escape(person["name"])}'
@@ -255,9 +268,9 @@ def people_page(people, pins, gone, readers, providers, capped):
                  + "\n".join(rows) + "\n</table>")
     note = "<p>Only the most recently seen accounts are shown.</p>\n" if capped else ""
     return page("People", "<h1>People</h1>\n"
-                "<p>Everyone who has signed in to this board, against each page that is not public. "
-                "A change takes effect on that person's next request. Someone you want to add "
-                "signs in once first, and then appears here.</p>\n" + note + table
+                "<p>Everyone who has signed in to this board, against each page that keeps reading or "
+                "writing to some people. A change takes effect on that person's next request. Someone "
+                "you want to add signs in once first, and then appears here.</p>\n" + note + table
                 + '\n<p><a href="/">Back to the board</a></p>', wide=True)
 
 
@@ -591,19 +604,19 @@ class Handler(BaseHTTPRequestHandler):
                 raise json_reply(200, {
                     "app": manifest_module.public(spec),
                     "me": None if me is None else {"id": me["id"], "name": me["name"]},
-                    "can_write": spec["write"] == "signin" and me is not None,
+                    "can_write": me is not None and self._may_write(app, me),
                     "providers": [{"name": key, "label": provider["label"]}
                                   for key, provider in sorted(self.host.providers.items())],
                     "records": records})
             if len(parts) == 1 and parts[0] in spec["collections"]:
                 self._only(method, "POST")
-                me = self._writer(spec)
+                me = self._writer(app)
                 body = self._json_body()
                 made = store.create(parts[0], body.get("data"), owner=me["id"], parent=body.get("parent"))
                 raise json_reply(201, dict(made, mine=True))
             if len(parts) == 2 and parts[0] in spec["collections"]:
                 self._only(method, "PATCH", "DELETE")
-                me = self._writer(spec)
+                me = self._writer(app)
                 admin = self.host.is_admin(me)
                 if method == "DELETE":
                     store.delete(parts[0], parts[1], actor=me["id"], admin=admin)
@@ -614,15 +627,24 @@ class Handler(BaseHTTPRequestHandler):
         except Refused as refusal:
             raise json_reply(refusal.status, {"error": refusal.message}) from None
 
-    def _writer(self, spec):
+    def _may_write(self, app, me):
+        """Whether this signed-in person, who can read the pin, may write on it."""
+        write = app.manifest["write"]
+        if write == "people":
+            return self.host.is_admin(me) or self.host.accounts.writes(me["id"], app.name)
+        return write == "signin"
+
+    def _writer(self, app):
         """The signed-in person making a change, or a refusal."""
-        if spec["write"] != "signin":
+        if app.manifest["write"] == "none":
             raise json_reply(403, {"error": "This page does not take entries."})
         if not self._from_this_site():
             raise json_reply(403, {"error": "That request did not come from this site."})
         me = self._me()
         if me is None:
             raise json_reply(401, {"error": "Sign in to do that.", "needs": "signin"})
+        if not self._may_write(app, me):
+            raise json_reply(403, {"error": "This page takes entries only from people its owner has named."})
         return me
 
     def _json_body(self):
@@ -736,36 +758,48 @@ class Handler(BaseHTTPRequestHandler):
         raise Reply(303, "", headers=[("Location", f"/{name}/"), ("Set-Cookie", cookie)])
 
     def _people(self, method):
-        """The admin's page of who reads which pin, and the changes it sends."""
+        """The admin's page of who reads and who writes which pin, and the
+        changes it sends."""
         self._only(method, "GET", "HEAD", "POST")
         me = self._me()
         if me is None and method != "POST":
             raise Reply(200, signin_page("/_host/people", self.host.providers), HTML)
         if me is None or not self.host.is_admin(me):
             return  # as if there were no such page
-        pins = self.host.registry.closed()
+        pins = self.host.registry.kept()
         accounts = self.host.accounts
         if method != "POST":
-            readers = accounts.readers()
+            readers, writers = accounts.readers(), accounts.writers()
+            listed = readers | writers
             # Whoever is on a list stays on the page however many signed in since.
-            people = accounts.people(MAX_PEOPLE, also={user for user, _ in readers})
+            people = accounts.people(MAX_PEOPLE, also={user for user, _ in listed})
             for person in people:
                 person["admin"] = self.host.is_admin(person)
-            gone = sorted({pin for _, pin in readers} - {app.name for app in pins})
-            raise Reply(200, people_page(people, pins, gone, readers, self.host.providers,
+            gone = sorted({pin for _, pin in listed} - {app.name for app in pins})
+            raise Reply(200, people_page(people, pins, gone, readers, writers, self.host.providers,
                                          capped=len(people) >= MAX_PEOPLE), HTML)
         if not self._form_from_this_host():
             raise Reply(403, "That request did not come from this site.\n")
         form = self._form("pin", "user", "access")
         pin, user, access = form["pin"], form["user"], form["access"]
         refusal = Reply(400, "That is not a change this page offers.\n")
-        if pin is None or user is None or access not in ("give", "remove"):
+        if pin is None or user is None or access not in PEOPLE_CHANGES:
             raise refusal
+        spec = next((app.manifest for app in pins if app.name == pin), None)
+        # Taking back is always allowed, also from the list of a pin that is gone.
         if access == "remove":
-            accounts.unshare(user, pin)  # also from the list of a pin that is gone
-        elif pin not in [app.name for app in pins] or not accounts.share(user, pin):
-            raise refusal
-        self.host.log(f"people: {me['id']} {'gave' if access == 'give' else 'took from'} {user} access to {pin}")
+            accounts.unshare(user, pin)
+        elif access == "nowrite":
+            accounts.stop_write(user, pin)
+        elif access == "give":
+            if spec is None or spec["read"] == "public" or not accounts.share(user, pin):
+                raise refusal
+        else:
+            if spec is None or spec["write"] != "people" or not accounts.let_write(user, pin):
+                raise refusal
+            if spec["read"] != "public":
+                accounts.share(user, pin)  # whoever may write may read
+        self.host.log(f"people: {me['id']} {PEOPLE_CHANGES[access]} {user} on {pin}")
         raise Reply(303, "", headers=[("Location", "/_host/people")])
 
     def _form(self, *fields):

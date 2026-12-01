@@ -43,6 +43,12 @@ CREATE TABLE IF NOT EXISTS removed (
     app     TEXT NOT NULL,
     PRIMARY KEY (user_id, app)
 );
+CREATE TABLE IF NOT EXISTS writers (
+    user_id TEXT NOT NULL,
+    app     TEXT NOT NULL,
+    added   TEXT NOT NULL,
+    PRIMARY KEY (user_id, app)
+);
 """
 
 
@@ -181,8 +187,33 @@ class Accounts:
 
     def unshare(self, user_id, app):
         """An admin takes a person off a pin's list, and the code no longer
-        puts them back."""
+        puts them back. Leave to write there goes with it."""
         with db.transaction(self.path, write=True, schema=SCHEMA) as connection:
             connection.execute("DELETE FROM readers WHERE user_id = ? AND app = ?", (user_id, app))
+            connection.execute("DELETE FROM writers WHERE user_id = ? AND app = ?", (user_id, app))
             connection.execute("INSERT INTO removed (user_id, app) VALUES (?, ?) "
                                "ON CONFLICT (user_id, app) DO NOTHING", (user_id, app))
+
+    # Writers: the people an admin lets write on a pin that keeps writing to
+    # named people. Nothing but an admin's word puts anyone here.
+
+    def writes(self, user_id, app):
+        return bool(self._read("SELECT 1 FROM writers WHERE user_id = ? AND app = ?", (user_id, app)))
+
+    def writers(self):
+        """Every (user id, pin) pair let write."""
+        return set(self._read("SELECT user_id, app FROM writers LIMIT 50000"))
+
+    def let_write(self, user_id, app):
+        """False if the host has never seen the person."""
+        with db.transaction(self.path, write=True, schema=SCHEMA) as connection:
+            if connection.execute("SELECT 1 FROM users WHERE id = ?", (user_id,)).fetchone() is None:
+                return False
+            connection.execute(
+                "INSERT INTO writers (user_id, app, added) VALUES (?, ?, ?) "
+                "ON CONFLICT (user_id, app) DO NOTHING", (user_id, app, _stamp(self._clock())))
+        return True
+
+    def stop_write(self, user_id, app):
+        with db.transaction(self.path, write=True, schema=SCHEMA) as connection:
+            connection.execute("DELETE FROM writers WHERE user_id = ? AND app = ?", (user_id, app))

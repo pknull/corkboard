@@ -195,7 +195,7 @@ def validate(raw):
         "title": _text(raw["title"], "title", 1, 80),
         "description": _text(raw.get("description", ""), "description", 0, 200),
         "read": _one_of(raw.get("read", "public"), "read", ("public", "code", "people")),
-        "write": _one_of(raw.get("write", "none"), "write", ("none", "signin")),
+        "write": _one_of(raw.get("write", "none"), "write", ("none", "signin", "people")),
         "listed": _bool(raw.get("listed", False), "listed"),
         "expires": _date(raw["expires"], "expires") if "expires" in raw else None,
         "sandbox": _bool(raw.get("sandbox", False), "sandbox"),
@@ -221,8 +221,8 @@ def validate(raw):
         # Such a page is served outside the site, so it has no sign-in to write with.
         raise ManifestError("sandbox is true, so the pin cannot take entries: "
                             "leave write as none and declare no collections")
-    if out["write"] == "signin" and not out["collections"]:
-        raise ManifestError("write is signin, but there is no collection to write to")
+    if out["write"] != "none" and not out["collections"]:
+        raise ManifestError(f"write is {out['write']}, but there is no collection to write to")
     return out
 
 

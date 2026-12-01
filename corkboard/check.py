@@ -195,7 +195,8 @@ def check(folder, data_dir=None, name=None):
         return [app.error], notes
     spec = app.manifest
     size = sum(os.path.getsize(path) for path, _, _ in app.files.values())
-    writes = {"none": "nobody", "signin": "anyone signed in"}[spec["write"]]
+    writes = {"none": "nobody", "signin": "anyone signed in who can read it",
+              "people": "only the people let write at /_host/people"}[spec["write"]]
     reads = {"public": "anyone",
              "code": "anyone with the access code, and the people on its list at /_host/people",
              "people": "only the people on its list at /_host/people"}[spec["read"]]

@@ -242,6 +242,8 @@ class Registry:
         """Working apps that ask to appear on the index, ordered by title."""
         return [app for app in self._working() if app.manifest["listed"]]
 
-    def closed(self):
-        """Working apps that not everyone may read, ordered by title."""
-        return [app for app in self._working() if app.manifest["read"] != "public"]
+    def kept(self):
+        """Working apps that keep reading or writing to some people, ordered
+        by title: the ones an admin has a list to keep for."""
+        return [app for app in self._working()
+                if app.manifest["read"] != "public" or app.manifest["write"] == "people"]

@@ -33,6 +33,7 @@ class Clock:
         return self.now
 CELL = re.compile(r'name="pin" value="([^"]+)"><input type="hidden" name="user" value="([^"]+)">'
                   r'<input type="hidden" name="access" value="([^"]+)">')
+CODE2 = "second-table-code"
 
 
 class ManifestTests(TempDirCase):
@@ -43,6 +44,16 @@ class ManifestTests(TempDirCase):
         with self.assertRaises(manifest.ManifestError) as caught:
             manifest.validate({"title": "T", "read": "people", "code": "abcdefgh"})
         self.assertIn("read is people", str(caught.exception))
+
+    def test_writing_can_be_kept_to_named_people(self):
+        for read in ({}, {"read": "people"}, {"read": "code", "code": "abcdefgh"}):
+            made = manifest.validate(dict({"title": "T", "write": "people", "collections": ENTRIES}, **read))
+            self.assertEqual(made["write"], "people")
+        for bad in ({"title": "T", "write": "people"},
+                    {"title": "T", "write": "people", "sandbox": True},
+                    {"title": "T", "write": "everyone", "collections": ENTRIES}):
+            with self.assertRaises(manifest.ManifestError):
+                manifest.validate(bad)
 
     def test_a_people_pin_may_be_sandboxed_or_take_entries(self):
         self.assertTrue(manifest.validate({"title": "T", "read": "people", "sandbox": True})["sandbox"])
@@ -99,6 +110,26 @@ class AccountsTests(TempDirCase):
         self.accounts.earn("u_invented", "plans")        # nobody the board has seen
         self.assertEqual(self.accounts.readers(), {(mara["id"], "plans")})
 
+    def test_leave_to_write_is_its_own_list(self):
+        mara, _ = self.accounts.sign_in("fake", "1", "Mara")
+        odo, _ = self.accounts.sign_in("fake", "2", "Odo")
+        self.assertFalse(self.accounts.writes(mara["id"], "wall"))
+        self.accounts.share(mara["id"], "wall")
+        self.accounts.earn(odo["id"], "wall")
+        self.assertFalse(self.accounts.writes(mara["id"], "wall"))   # reading is not leave to write
+        self.assertTrue(self.accounts.let_write(mara["id"], "wall"))
+        self.assertTrue(self.accounts.let_write(mara["id"], "wall"))
+        self.assertFalse(self.accounts.let_write("u_invented", "wall"))
+        self.assertTrue(self.accounts.writes(mara["id"], "wall"))
+        self.assertFalse(self.accounts.writes(mara["id"], "desk"))
+        self.assertFalse(self.accounts.writes(odo["id"], "wall"))
+        self.assertEqual(self.accounts.writers(), {(mara["id"], "wall")})
+        self.accounts.let_write(odo["id"], "wall")
+        self.accounts.let_write(mara["id"], "desk")
+        self.accounts.stop_write(mara["id"], "wall")
+        self.assertEqual(self.accounts.writers(), {(odo["id"], "wall"), (mara["id"], "desk")})
+        self.assertTrue(self.accounts.reads(mara["id"], "wall"))     # and stopping it leaves reading
+
     def test_only_an_account_the_board_has_seen_can_be_added(self):
         self.accounts.sign_in("fake", "1", "Mara")
         self.assertFalse(self.accounts.share("u_invented", "notes"))
@@ -143,6 +174,10 @@ class PeopleCase(ServerCase):
                                      "collections": ENTRIES})
         write_app(self.apps, "open", {"title": "Open"}, {"index.html": "<h1>open</h1>"})
         write_app(self.apps, "broken", "{")
+        named = {"write": "people", "collections": ENTRIES}
+        write_app(self.apps, "wall", dict({"title": "Wall"}, **named))
+        write_app(self.apps, "club", dict({"title": "Club", "read": "code", "code": CODE2}, **named))
+        write_app(self.apps, "desk", dict({"title": "Desk", "read": "people"}, **named))
         self.mara, self.mara_cookie = self.person("1", "Mara")
         self.odo, self.odo_cookie = self.person("2", "Odo <script>alert(1)</script>")
         self.root, self.root_cookie = self.person("900", "Root")
@@ -154,6 +189,16 @@ class PeopleCase(ServerCase):
 
     def share(self, who, pin):
         self.assertTrue(self.host.accounts.share(who["id"], pin))
+
+    def post(self, pin, cookie, line="hi"):
+        headers = {"Content-Type": "application/json", "Origin": self.origin}
+        if cookie:
+            headers["Cookie"] = cookie
+        status, _, body = self.request("POST", f"/{pin}/api/entries", json.dumps({"data": {"line": line}}), headers)
+        return status, json.loads(body)
+
+    def can_write(self, pin, cookie):
+        return json.loads(self.get(f"/{pin}/api/state", cookie)[2])["can_write"]
 
     def change(self, cookie, pin, user, access, origin="null", site="same-origin"):
         """Post one change. The defaults are what a browser sends for a form on
@@ -344,9 +389,112 @@ class CodeTests(PeopleCase):
         self.assertEqual(self.host.accounts.readers(), set())
 
 
+class WriteTests(PeopleCase):
+    """Writing kept to named people, whoever may read."""
+
+    def test_everyone_reads_a_public_pin_and_only_the_named_write(self):
+        self.assertEqual(self.get("/wall/api/state")[0], 200)
+        self.assertFalse(self.can_write("wall", None))
+        self.assertEqual(self.post("wall", None)[0], 401)
+        self.assertFalse(self.can_write("wall", self.odo_cookie))
+        status, body = self.post("wall", self.odo_cookie)
+        self.assertEqual(status, 403)
+        self.assertIn("named", body["error"])
+        self.assertTrue(self.host.accounts.let_write(self.mara["id"], "wall"))
+        self.assertTrue(self.can_write("wall", self.mara_cookie))
+        status, made = self.post("wall", self.mara_cookie)
+        self.assertEqual(status, 201)
+        self.assertEqual(self.post("wall", self.odo_cookie)[0], 403)
+        self.host.accounts.stop_write(self.mara["id"], "wall")
+        self.assertFalse(self.can_write("wall", self.mara_cookie))
+        self.assertEqual(self.post("wall", self.mara_cookie)[0], 403)
+        headers = {"Content-Type": "application/json", "Origin": self.origin, "Cookie": self.mara_cookie}
+        edit = self.request("PATCH", "/wall/api/entries/" + made["id"], json.dumps({"data": {"line": "x"}}), headers)
+        self.assertEqual(edit[0], 403)                       # not even their own entry any more
+        self.assertEqual(self.request("DELETE", "/wall/api/entries/" + made["id"], None, headers)[0], 403)
+
+    def test_an_admin_writes_without_being_named(self):
+        self.assertTrue(self.can_write("wall", self.root_cookie))
+        self.assertEqual(self.post("wall", self.root_cookie)[0], 201)
+
+    def test_holding_the_code_is_not_leave_to_write(self):
+        access = self.cookie_from(self.enter("club", CODE2)[1])
+        both = access + "; " + self.mara_cookie
+        self.assertEqual(self.get("/club/api/state", both)[0], 200)
+        self.assertTrue(self.host.accounts.reads(self.mara["id"], "club"))   # the code listed her as a reader
+        self.assertFalse(self.can_write("club", both))
+        self.assertEqual(self.post("club", both)[0], 403)
+        self.assertEqual(self.change(self.root_cookie, "club", self.mara["id"], "write")[0], 303)
+        self.assertEqual(self.post("club", self.mara_cookie)[0], 201)
+
+    def test_readers_of_a_people_pin_write_only_if_named_for_it(self):
+        self.share(self.mara, "desk")
+        self.assertEqual(self.post("desk", self.mara_cookie)[0], 403)
+        self.host.accounts.let_write(self.mara["id"], "desk")
+        self.assertEqual(self.post("desk", self.mara_cookie)[0], 201)
+        self.assertEqual(self.post("desk", self.odo_cookie)[0], 403)
+
+    def test_any_reader_still_writes_where_write_is_signin(self):
+        self.share(self.mara, "log")
+        self.assertTrue(self.can_write("log", self.mara_cookie))
+        self.assertEqual(self.post("log", self.mara_cookie)[0], 201)
+
+    def test_leave_to_write_brings_reading_and_losing_reading_ends_it(self):
+        self.assertEqual(self.change(self.root_cookie, "desk", self.odo["id"], "write")[0], 303)
+        self.assertEqual(self.get("/desk/api/state", self.odo_cookie)[0], 200)
+        self.assertEqual(self.post("desk", self.odo_cookie)[0], 201)
+        self.assertEqual(self.change(self.root_cookie, "desk", self.odo["id"], "remove")[0], 303)
+        self.assertEqual(self.host.accounts.writers(), set())
+        self.assertEqual(self.change(self.root_cookie, "desk", self.odo["id"], "give")[0], 303)
+        self.assertEqual(self.post("desk", self.odo_cookie)[0], 403)
+
+    def test_stopping_writing_leaves_reading(self):
+        self.change(self.root_cookie, "desk", self.odo["id"], "write")
+        self.assertEqual(self.change(self.root_cookie, "desk", self.odo["id"], "nowrite")[0], 303)
+        self.assertEqual(self.get("/desk/api/state", self.odo_cookie)[0], 200)
+        self.assertEqual(self.post("desk", self.odo_cookie)[0], 403)
+
+    def test_leave_to_write_on_a_public_pin_puts_nobody_on_a_reading_list(self):
+        self.assertEqual(self.change(self.root_cookie, "wall", self.odo["id"], "write")[0], 303)
+        self.assertEqual(self.host.accounts.readers(), set())
+        self.assertEqual(self.host.accounts.writers(), {(self.odo["id"], "wall")})
+
+
 class AdminPageTests(PeopleCase):
-    def cells(self, text):
-        return {(pin, user): access for pin, user, access in CELL.findall(text)}
+    def cells(self, text, kinds=("give", "remove")):
+        return {(pin, user): access for pin, user, access in CELL.findall(text) if access in kinds}
+
+    def write_cells(self, text):
+        return self.cells(text, ("write", "nowrite"))
+
+    def test_the_page_offers_reading_and_writing_only_where_a_pin_keeps_them_to_people(self):
+        self.host.accounts.let_write(self.mara["id"], "desk")
+        text = self.get("/_host/people", self.root_cookie)[2].decode()
+        reads, writes = self.cells(text), self.write_cells(text)
+        self.assertEqual({pin for pin, _ in reads}, {"notes", "plans", "sealed", "log", "club", "desk"})
+        self.assertEqual({pin for pin, _ in writes}, {"wall", "club", "desk"})
+        self.assertEqual(writes[("desk", self.mara["id"])], "nowrite")
+        self.assertEqual(writes[("desk", self.odo["id"])], "write")
+        self.assertNotIn("/open/", text)
+
+    def test_changes_to_writing_the_page_does_not_offer_are_refused(self):
+        cases = [("notes", "write"), ("log", "write"), ("open", "write"), ("nosuch", "write"), ("wall", "give"),
+                 ("desk", "sideways"), ("wall", "WRITE"), ("desk", "")]
+        for pin, access in cases:
+            self.assertEqual(self.change(self.root_cookie, pin, self.mara["id"], access)[0], 400, (pin, access))
+        self.assertEqual(self.change(self.root_cookie, "wall", "u_invented", "write")[0], 400)
+        self.assertEqual(self.change(self.odo_cookie, "wall", self.odo["id"], "write")[0], 404)
+        self.assertEqual(self.host.accounts.readers() | self.host.accounts.writers(), set())
+
+    def test_leave_to_write_outlives_its_pin_and_can_still_be_cleared(self):
+        self.host.accounts.let_write(self.mara["id"], "wall")
+        shutil.rmtree(os.path.join(self.apps, "wall"))
+        text = self.get("/_host/people", self.root_cookie)[2].decode()
+        self.assertIn("wall (not pinned)", text)
+        on_wall = {key: access for key, access in self.write_cells(text).items() if key[0] == "wall"}
+        self.assertEqual(on_wall, {("wall", self.mara["id"]): "nowrite"})  # nothing to give on a pin that is gone
+        self.assertEqual(self.change(self.root_cookie, "wall", self.mara["id"], "nowrite")[0], 303)
+        self.assertEqual(self.host.accounts.writers(), set())
 
     def test_the_page_lists_accounts_against_pins_that_are_not_public(self):
         self.share(self.mara, "notes")
@@ -356,7 +504,7 @@ class AdminPageTests(PeopleCase):
         self.assertEqual(headers["cache-control"], "no-store")
         self.assertEqual(headers["content-security-policy"], CSP)
         cells = self.cells(text)
-        self.assertEqual({pin for pin, _ in cells}, {"notes", "plans", "sealed", "log"})
+        self.assertEqual({pin for pin, _ in cells}, {"notes", "plans", "sealed", "log", "club", "desk"})
         self.assertEqual({user for _, user in cells}, {self.mara["id"], self.odo["id"]})
         self.assertEqual(cells[("notes", self.mara["id"])], "remove")
         self.assertEqual(cells[("plans", self.mara["id"])], "give")
