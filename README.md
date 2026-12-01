@@ -247,6 +247,29 @@ The built-in Google addresses were checked against Google's published discovery
 document, and Discord's against its documentation. The flow itself has only
 been run against a provider simulated in the tests, never a real one.
 
+## The look
+
+The board serves one theme, `/_host/theme.css`: Gruvbox colours, light or
+dark as the visitor's system asks, system fonts, and base styles for headings,
+links, lists, tables, code, inputs, buttons and what the client script builds.
+It loads nothing. A pin takes it with one line in each page's `<head>`, before
+its own stylesheet:
+
+```html
+<link rel="stylesheet" href="/_host/theme.css">
+```
+
+A pin's own stylesheet then holds only its layout, and takes colours, sizes and
+spacing from the theme's variables (`--cb-text`, `--cb-accent`,
+`--cb-space-4` and the rest), so the page follows the visitor's light or dark
+setting. [Writing a pin](docs/writing-a-pin.md#the-look) lists them. `check`
+says how many of a pin's pages link the theme, and refuses an address under
+`/_host/` that the board does not serve, such as a misspelt theme link.
+
+The board's own pages link the theme and then `/_host/host.css`, which keeps
+only their layout. A sandboxed page cannot load the theme and carries a copy
+of it instead; see below.
+
 ## The client script
 
 A pin's page imports one module from the host and draws from the state it is
@@ -274,8 +297,9 @@ host.onState((state) => {
 
 The module never builds markup from data. A page that does the same cannot be
 made to show what a visitor typed as anything but text. The host's content
-policy also forbids inline scripts and anything loaded from another site, so a
-pin ships every script and style it uses in its own `www/`.
+policy also forbids inline scripts and anything loaded from another site, so
+apart from this module and the board's theme, a pin ships every script and
+style it uses in its own `www/`.
 
 `examples/night-poll` is a complete pin using it: three files and about 30 lines
 of script.
@@ -289,6 +313,12 @@ browser treat it as belonging to no site: the script in it runs, with no
 sign-in, no cookie, no storage and nothing on the board it can read or change.
 It can load nothing from any address, so each page is one file, and it takes
 no entries. `check` lists what a page's tags ask for that will not load.
+
+That includes the board's theme: a link to it is blocked and the page shows
+unstyled. A sandboxed page that should look like the board carries a copy of
+`corkboard/assets/theme.css` in a `<style>` element instead, which works
+because the theme loads nothing. The copy does not follow later changes to the
+theme. `check` refuses a sandboxed page that links the theme and says so.
 
 The page is still on the board's hostname, and what is in it is not protected
 from its own script. [Writing a pin](docs/writing-a-pin.md) says what the

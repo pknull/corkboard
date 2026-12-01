@@ -9,8 +9,11 @@ night-poll/
   www/
     index.html      required: the page
     app.js          a script, if the page shows or collects data
-    style.css       anything else the page uses
+    style.css       the page's own layout, if the board's theme is not enough
 ```
+
+A page takes the board's look with one line in its `<head>`:
+`<link rel="stylesheet" href="/_host/theme.css">`. See [The look](#the-look).
 
 `examples/` holds three complete pins: a public static page, a read-only page
 behind a code, and a poll with sign-in.
@@ -109,6 +112,14 @@ What follows from that:
   does nothing.
 - **The client script is not available**, and the page cannot know who is
   looking at it.
+- **The board's theme comes as a copy.** A link to `/_host/theme.css` is
+  blocked like any other address, and the page shows unstyled. To look like
+  the rest of the board, write the whole of
+  [`theme.css`](../corkboard/assets/theme.css) into the page, in a `<style>`
+  element before the page's own styles. The theme loads nothing, so a copy
+  works. It is a copy: it does not follow a later change to the board's theme
+  until the page is copied into again. `check` refuses a sandboxed page that
+  links the theme and says to do this instead; `put` runs the same check.
 - **A page can still save a file it makes**, such as a chart as an image.
 - **The code prompt is the board's own page.** It is shown before a sandboxed
   page is served, as for any pin behind a code.
@@ -221,6 +232,65 @@ types are skipped; `check` says which. File names use letters, digits, `.`,
 
 Link to the pin's own files with relative addresses (`style.css`, not
 `/style.css`): the pin lives under `/<name>/`.
+
+## The look
+
+The board serves its own theme, and a page takes it with one line in its
+`<head>`, before any stylesheet of the pin's own:
+
+```html
+<link rel="stylesheet" href="/_host/theme.css">
+<link rel="stylesheet" href="style.css">
+```
+
+For most pages that line is all the styling there is. The theme uses the
+Gruvbox colours, light or dark as the visitor's system asks, and system fonts
+only, so it loads nothing and fits the content policy above. The board's own
+pages (the index, the code prompt, sign-in, People) use it as well, so a pin
+that links it looks like the board around it.
+
+It styles what a page is made of: headings, paragraphs, lists, links, tables,
+code, inputs, selects, text areas and buttons, and everything the client
+script builds. A form's submit button takes the accent colour; other buttons
+are plain. A few class names are there for a pin to use: `cb-card` for a
+raised box, `cb-muted` for quieter text, `cb-primary` for a button that is the
+main action without being a submit button, and `cb-remove` for one that takes
+something away.
+
+A pin's own `style.css` is for layout. Give colours, sizes and fonts through
+the theme's variables rather than as values, so that the page keeps following
+the visitor's light or dark setting and any later change to the theme:
+
+| Variables | For |
+|---|---|
+| `--cb-surface`, `--cb-surface-raised`, `--cb-field` | the page, raised boxes, the inside of inputs |
+| `--cb-text`, `--cb-muted` | text, quieter text |
+| `--cb-accent`, `--cb-on-accent` | the main action and text that stands out; text on the accent |
+| `--cb-link`, `--cb-focus` | links; the focus ring |
+| `--cb-danger`, `--cb-success` | problems and removals; what is done or open |
+| `--cb-border`, `--cb-control-border` | dividers; the edge of a control |
+| `--cb-font-sans`, `--cb-font-mono` | the two type families |
+| `--cb-size-sm` to `--cb-size-2xl` | type sizes, 0.875rem to 2rem |
+| `--cb-space-1` to `--cb-space-7` | spacing, 0.25rem to 3rem |
+| `--cb-measure` | the width of the page, 44rem |
+
+```css
+:root { --cb-measure: 60rem; }        /* a wider page */
+.note { color: var(--cb-muted); margin-top: var(--cb-space-4); }
+```
+
+In both schemes every text colour reaches 4.5:1 against the page and against
+a raised box, and control edges and the focus ring reach 3:1. A colour a pin
+sets itself is the pin's own to check.
+
+`check` says whether a pin takes the theme, with a line such as
+`theme: the board's, linked by 1 of 1 page(s)`. An address under `/_host/`
+that the board does not serve, such as a misspelt theme link, is a problem:
+`check` refuses the folder and `put` does not place it. A pin that links
+nothing of the board's keeps its own look, which is allowed.
+
+A sandboxed page cannot link the theme and carries a copy of it instead: see
+[A page made elsewhere](#a-page-made-elsewhere).
 
 ## The client script
 
