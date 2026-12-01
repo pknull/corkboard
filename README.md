@@ -302,10 +302,38 @@ python3 -m corkboard check my-page            # is this folder a valid pin?
 python3 -m corkboard check my-page --data DIR # and do existing records still fit?
 ```
 
-`check` prints what would be published and exits non-zero on any problem. Then
-place the folder in the board's apps directory by whatever reaches it. There is
-no upload command: a board may be on this machine or another, and copying a
-folder is not Corkboard's to decide.
+`check` prints what would be published and exits non-zero on any problem.
+
+Pinning is placing the folder in the board's apps directory. Any copy that
+lands it there whole will do. `put` is the one Corkboard offers:
+
+```
+python3 -m corkboard put my-page --to /srv/board         # a board on this machine
+python3 -m corkboard put my-page --to me@box:/srv/board  # one reached over ssh
+python3 -m corkboard put my-page                         # the board in $CORKBOARD_BOARD
+```
+
+A board is the folder that holds `apps/`. `put` runs the check, sends only
+`app.json` and `www/` (no hidden files, no links), unpacks them beside `apps/`,
+checks them again as the host will, and renames the folder into place, so no
+visitor sees half of it. The version it replaces is kept in `apps.replaced/`.
+Nothing restarts.
+
+- Where the board is stays out of the pin and out of any repository: it is an
+  argument or an environment variable.
+- A pin behind a code keeps the code the board already holds, whatever its
+  `app.json` says in the source folder, so that `code` is only a stand-in and
+  publishing again never changes a code by accident. A first placement, or
+  `--new-code`, makes a fresh one on the board. It is never printed: read it
+  there, from the pin's `app.json`.
+- Over ssh the placing is done by the board's own copy of this package, which
+  must sit in the board's folder beside `apps/` (as in the container example)
+  and match this one. The account used needs to write `apps/`,
+  `apps.staging/` and `apps.replaced/` there; nothing runs as root. What is
+  placed gets the same reach as `apps/` itself: whoever may read that folder
+  may read the pin.
+- There is no upload over the web. A host that could rewrite its own pins
+  would have to be trusted with far more than serving them.
 
 ## In a container
 
@@ -320,7 +348,9 @@ Everything described here is built and tested. Sign-in has run against a
 simulated provider and the local pretend one, never against a real provider.
 The client script's behaviour is checked under node against a stand-in for the
 browser (`tests/client_behaviour.mjs`, skipped where node is not installed),
-and was verified in a real browser by hand-driven automation. The sandboxed
+and was verified in a real browser by hand-driven automation. `put` is tested
+on one machine, with a stand-in for ssh; against a real remote board it has
+not run yet. The sandboxed
 kind was checked the same way in Chromium only; other browsers are untried.
 So was the People page: giving and taking back access, and what each of the
 three kinds of visitor sees.

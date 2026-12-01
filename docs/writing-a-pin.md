@@ -314,8 +314,11 @@ host.onState((state) => {
 ## Pinning, changing and unpinning
 
 Pinning is placing the folder in the board's apps directory, by whatever means
-reaches it: a local copy, a mounted folder, a remote copy. The host notices
-within a second; nothing restarts.
+reaches it. `python3 -m corkboard put FOLDER` does it for a board on this
+machine or one reached over ssh: it checks the folder, sends `app.json` and
+`www/`, and renames them into place whole, keeping the version it replaces.
+The board is named by `--to` or by the environment variable `CORKBOARD_BOARD`,
+never by the pin. The host notices within a second; nothing restarts.
 
 - **Before pinning**, run `check`. Where the board's data directory is at hand,
   add `--data DIR`: it also says whether records already collected still fit a

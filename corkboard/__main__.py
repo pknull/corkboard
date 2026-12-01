@@ -1,5 +1,6 @@
 """Run the host:       python3 -m corkboard --apps DIR --data DIR
-Check a pin first:  python3 -m corkboard check FOLDER [--data DIR]"""
+Check a pin first:  python3 -m corkboard check FOLDER [--data DIR]
+Publish a pin:      python3 -m corkboard put FOLDER [--to BOARD]"""
 
 import argparse
 import os
@@ -23,6 +24,9 @@ def main(argv=None):
     if argv[:1] == ["check"]:
         from .check import main as check_main
         return check_main(argv[1:])
+    if argv[:1] in (["put"], ["place"]):
+        from . import put
+        return (put.main_put if argv[0] == "put" else put.main_place)(argv[1:])
     parser = argparse.ArgumentParser(prog="corkboard", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--apps", required=True, help="directory holding one folder per app (read-only is fine)")
