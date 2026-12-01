@@ -123,6 +123,79 @@ class CheckTests(TempDirCase):
         self.assertTrue(any("Shelf" in line for line in notes))
 
 
+
+THEMED = '<!doctype html><title>x</title><link rel="stylesheet" href="/_host/theme.css"><h1>x</h1>'
+EXAMPLES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "examples")
+
+
+class ThemeCheckTests(TempDirCase):
+    """A pin takes the board's look with one line. The checker says whether it
+    does, refuses an address on the board that the board does not serve, and
+    tells a sandboxed page, which can load nothing, to carry a copy instead."""
+
+    run_check = CheckTests.run_check
+
+    def test_an_ordinary_pin_may_link_the_boards_theme(self):
+        folder = write_app(self.apps, "shelf", {"title": "Shelf"},
+                           {"index.html": THEMED, "more.html": "<h1>plain</h1>", "style.css": "h1{margin:0}"})
+        code, out, err = self.run_check(folder)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("theme:     the board's, linked by 1 of 2 page(s)\n", out)
+        self.assertIn("ready to pin", out)
+
+    def test_a_pin_with_a_look_of_its_own_is_told_so_and_not_stopped(self):
+        code, out, err = self.run_check(write_app(self.apps, "shelf", {"title": "Shelf"}))
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("theme:     its own: no page links /_host/theme.css\n", out)
+
+    def test_every_way_of_naming_the_boards_files_passes(self):
+        folder = write_app(self.apps, "poll", {"title": "Poll"}, {
+            "index.html": THEMED + '<script type="module" src="/_host/client.js"></script>',
+            "deep/page.html": '<link rel="stylesheet" href="../../_host/theme.css?v=2#x"><h1>deep</h1>',
+            "style.css": '@import url("/_host/theme.css"); h1{margin:0}',
+            "app.js": 'import { host } from "/_host/client.js";\nhost.onState(() => {});',
+        })
+        code, out, err = self.run_check(folder)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("linked by 2 of 2 page(s)", out)
+
+    def test_an_address_on_the_board_that_it_does_not_serve_is_a_problem(self):
+        folder = write_app(self.apps, "poll", {"title": "Poll"}, {
+            "index.html": '<link rel="stylesheet" href="/_host/them.css"><h1>x</h1>',
+            "deep/page.html": '<link rel="stylesheet" href="../../_host/Theme.css">',
+            "style.css": "@import '/_host/theme.cs';",
+            "app.js": 'import { host } from "/_host/client.mjs";',
+            "elsewhere.html": '<img src="/_hostess/pic.png"><a href="/_host/people">People</a>',
+        })
+        code, out, err = self.run_check(folder)
+        self.assertEqual(code, 1)
+        for wanted in ("www/index.html loads '/_host/them.css'", "www/deep/page.html loads '../../_host/Theme.css'",
+                       "www/style.css loads '/_host/theme.cs'", "www/app.js loads '/_host/client.mjs'",
+                       "/_host/theme.css", "/_host/client.js", "not ready to pin"):
+            self.assertIn(wanted, err)
+        # Not something the page loads, and not on the board's own path: no concern of this check.
+        self.assertNotIn("_hostess", err)
+        self.assertNotIn("/_host/people", err)
+        self.assertNotIn("ready to pin", out)
+
+    def test_a_sandboxed_page_is_told_to_carry_a_copy(self):
+        folder = write_app(self.apps, "chart", {"title": "Chart", "sandbox": True}, {"index.html": THEMED})
+        code, out, err = self.run_check(folder)
+        self.assertEqual(code, 1)
+        self.assertIn("www/index.html loads '/_host/theme.css'", err)
+        self.assertIn("cannot load the board's theme", err)
+        self.assertIn("copy of theme.css", err)
+        self.assertIn("theme:     each page's own: a sandboxed page cannot link the board's\n", out)
+
+    def test_a_sandboxed_page_with_the_theme_written_in_is_ready(self):
+        with open(os.path.join(os.path.dirname(EXAMPLES), "corkboard", "assets", "theme.css"), encoding="utf-8") as handle:
+            theme = handle.read()
+        page = f"<!doctype html><title>x</title><style>{theme}</style><h1>x</h1>"
+        folder = write_app(self.apps, "chart", {"title": "Chart", "sandbox": True}, {"index.html": page})
+        code, out, err = self.run_check(folder)
+        self.assertEqual((code, err), (0, ""))
+
+
 if __name__ == "__main__":
     import unittest
     unittest.main()

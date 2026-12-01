@@ -16,10 +16,12 @@ import os
 import re
 import sqlite3
 import sys
+import urllib.parse
 from html.parser import HTMLParser
 
 from . import apps, records
 from .manifest import APP_NAME
+from .server import ASSETS
 
 MAX_LOAD_LINES = 10
 # Where a tag names something for the browser to fetch as part of the page.
@@ -34,6 +36,10 @@ CSS_ADDRESS = re.compile(r"""url\(\s*['"]?([^'")]*)|@import\s+['"]([^'"]*)""", r
 CSS_NAMESPACE = re.compile(r"@namespace[^;{}]*;?", re.IGNORECASE)  # names a kind of markup; fetches nothing
 SCRIPT_IMPORT = re.compile(r"""\b(?:from|import)\s*\(?\s*['"]([^'"\s]+)['"]""")
 SRCSET_SPLIT = re.compile(r",\s+")
+# The board's own files sit under this path, beside every pin; THEME is its look.
+BOARD_FILES = "/_host/"
+THEME = BOARD_FILES + "theme.css"
+FOR_PINS = ("theme.css", "client.js")  # what a pin is meant to use of them
 
 
 class _Loads(HTMLParser):
@@ -99,7 +105,50 @@ class _Loads(HTMLParser):
                     self._note(address)
 
 
-def check_loads(files):
+def _page_loads(path):
+    """The addresses an HTML page asks the browser to fetch. Raises OSError."""
+    reader = _Loads()
+    with open(path, "rb") as handle:
+        reader.feed(handle.read().decode("utf-8", "replace"))
+    reader.close()
+    return reader.found
+
+
+def _file_loads(path, content_type):
+    """The addresses a page, style sheet or script of a pin fetches, as far as
+    can be read without running it. Raises OSError."""
+    if content_type.startswith("text/html"):
+        return _page_loads(path)
+    with open(path, "rb") as handle:
+        text = handle.read().decode("utf-8", "replace")
+    reader = _Loads()
+    if content_type.startswith("text/css"):
+        reader._css(text)
+    else:  # a module named by address; a bare name is not fetched at all
+        for address in SCRIPT_IMPORT.findall(text):
+            if "/" in address or address.startswith("."):
+                reader._note(address)
+    return reader.found
+
+
+def board_path(name, rel, address):
+    """The path on the board an address in www/<rel> of pin <name> stands for,
+    when it is one of the board's own files (under /_host/); otherwise None."""
+    parts = urllib.parse.urlsplit(address)
+    if parts.scheme or parts.netloc:
+        return None
+    path = urllib.parse.urlsplit(urllib.parse.urljoin(f"/{name}/{rel}", address)).path
+    return path if path.startswith(BOARD_FILES) else None
+
+
+def _cut_short(lines):
+    shown = lines[:MAX_LOAD_LINES]
+    if len(lines) > len(shown):
+        shown.append(f"and {len(lines) - len(shown)} more")
+    return ["  " + line for line in shown]
+
+
+def check_loads(files, name="pin"):
     """Problems for a sandboxed pin: what its pages ask for that will not load.
 
     A sandboxed page is served outside the site and may load nothing from any
@@ -107,27 +156,58 @@ def check_loads(files):
     a help, not a proof: what a script fetches while it runs is not seen here.
     """
     lines = []
+    themed = False
     for rel in sorted(files):
         path, content_type, _ = files[rel]
         if not content_type.startswith("text/html"):
             continue
-        reader = _Loads()
         try:
-            with open(path, "rb") as handle:
-                reader.feed(handle.read().decode("utf-8", "replace"))
-            reader.close()
+            found = _page_loads(path)
         except OSError:
             lines.append(f"www/{rel} could not be read as a page")
             continue
-        for address in reader.found:
+        for address in found:
             lines.append(f"www/{rel} loads {address[:200]!r}")
+            themed = themed or board_path(name, rel, address) == THEME
     if not lines:
         return []
-    shown = lines[:MAX_LOAD_LINES]
-    if len(lines) > len(shown):
-        shown.append(f"and {len(lines) - len(shown)} more")
-    return (["a sandboxed page can load nothing from any address; write each of these into the page itself"]
-            + ["  " + line for line in shown])
+    problems = (["a sandboxed page can load nothing from any address; write each of these into the page itself"]
+                + _cut_short(lines))
+    if themed:
+        problems.append("a sandboxed page cannot load the board's theme: write a copy of theme.css into the "
+                        "page, inside a <style> element, in place of the link")
+    return problems
+
+
+def check_board_files(files, name):
+    """For an ordinary pin: (problems, pages that link the theme, pages).
+
+    A pin may use the files the board serves under /_host/. An address there
+    that the board does not serve is a mistake, most often a misspelt link to
+    the theme, which would leave the page without the board's look."""
+    lines, themed, pages = [], 0, 0
+    for rel in sorted(files):
+        path, content_type, _ = files[rel]
+        if not content_type.startswith(("text/html", "text/css", "text/javascript")):
+            continue
+        try:
+            found = _file_loads(path, content_type)
+        except OSError:
+            lines.append(f"www/{rel} could not be read")
+            continue
+        named = [(address, board_path(name, rel, address)) for address in found]
+        if content_type.startswith("text/html"):
+            pages += 1
+            themed += any(on_board == THEME for _, on_board in named)
+        for address, on_board in named:
+            if on_board is not None and on_board[len(BOARD_FILES):] not in ASSETS:
+                lines.append(f"www/{rel} loads {address[:200]!r}")
+    problems = []
+    if lines:
+        offered = " and ".join(BOARD_FILES + file for file in FOR_PINS)
+        problems = ([f"these ask the board for files it does not serve; it serves a pin {offered}"]
+                    + _cut_short(lines))
+    return problems, themed, pages
 
 
 def _stored_records(path):
@@ -217,7 +297,13 @@ def check(folder, data_dir=None, name=None):
         if details["parent"]:
             rules.append(f"under {details['parent']}")
         summary.append(f"collection {collection}: {len(details['fields'])} field(s), " + ", ".join(rules))
-    problems = check_loads(app.files) if spec["sandbox"] else []
+    if spec["sandbox"]:
+        problems = check_loads(app.files, name)
+        summary.insert(6, "theme:     each page's own: a sandboxed page cannot link the board's")
+    else:
+        problems, themed, pages = check_board_files(app.files, name)
+        summary.insert(6, f"theme:     the board's, linked by {themed} of {pages} page(s)" if themed
+                       else f"theme:     its own: no page links {THEME}")
     if spec["write"] == "none" and spec["collections"]:
         notes.append("collections are declared but write is none: nobody can add entries")
     if data_dir:
