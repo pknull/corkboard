@@ -587,6 +587,53 @@ class VaryTests(TempDirCase):
                                  [("Vary", existing)])
 
 
+    def vary(self, *fields):
+        return Reply(200, headers=[("X", "y")] + [("Vary", field) if isinstance(field, str) else field
+                                                   for field in fields]).vary("Origin").headers
+
+    def tokens(self, headers):
+        """Every token of every Vary field, lower-cased, in order."""
+        return [part.strip().lower() for name, value in headers if name.lower() == "vary"
+                for part in value.split(",") if part.strip()]
+
+    def test_a_second_vary_field_that_already_names_it_is_left_alone(self):
+        self.assertEqual(self.vary("Accept-Encoding", "Origin"),
+                         [("X", "y"), ("Vary", "Accept-Encoding"), ("Vary", "Origin")])
+        self.assertEqual(self.vary("Accept-Encoding", "Cookie, Origin", "Accept"),
+                         [("X", "y"), ("Vary", "Accept-Encoding"), ("Vary", "Cookie, Origin"), ("Vary", "Accept")])
+
+    def test_it_is_added_once_when_several_vary_fields_do_not_name_it(self):
+        headers = self.vary("Accept-Encoding", "Cookie", "Accept")
+        self.assertEqual(self.tokens(headers).count("origin"), 1)
+        self.assertEqual(self.tokens(headers), ["accept-encoding", "origin", "cookie", "accept"])
+        self.assertEqual(headers[0], ("X", "y"))
+        self.assertEqual(len([name for name, _ in headers if name.lower() == "vary"]), 3)
+
+    def test_a_token_in_any_case_in_any_field_counts(self):
+        for fields in (("accept", "ORIGIN"), ("Accept", "oRiGiN, cookie"), ("ORIGIN", "accept"),
+                       ("accept,  origin ", "cookie"), ("accept", "cookie", "Origin")):
+            with self.subTest(fields=fields):
+                headers = self.vary(*fields)
+                self.assertEqual(self.tokens(headers).count("origin"), 1)
+                self.assertEqual(headers, [("X", "y")] + [("Vary", field) for field in fields])
+        mixed = Reply(200, headers=[("vary", "Accept-Encoding"), ("VARY", "Origin")]).vary("origin").headers
+        self.assertEqual(mixed, [("vary", "Accept-Encoding"), ("VARY", "Origin")])
+
+    def test_a_star_in_any_field_is_left_alone(self):
+        for fields in (("*",), ("Accept", "*"), ("*", "Accept"), ("Accept, *", "Cookie"), (" * ",)):
+            with self.subTest(fields=fields):
+                self.assertEqual(self.vary(*fields), [("X", "y")] + [("Vary", field) for field in fields])
+
+    def test_a_token_that_only_contains_the_name_does_not_count(self):
+        headers = self.vary("X-Origin", "Origin-Trial, Accept-Origin")
+        self.assertEqual(self.tokens(headers).count("origin"), 1)
+        self.assertEqual(self.tokens(headers), ["x-origin", "origin", "origin-trial", "accept-origin"])
+
+    def test_other_headers_are_untouched_and_a_missing_vary_is_added_last(self):
+        reply = Reply(200, headers=[("A", "1"), ("B", "2")])
+        self.assertEqual(reply.vary("Origin").headers, [("A", "1"), ("B", "2"), ("Vary", "Origin")])
+        self.assertEqual(reply.vary("Origin").headers, [("A", "1"), ("B", "2"), ("Vary", "Origin")])  # and once
+
 if __name__ == "__main__":
     import unittest
     unittest.main()

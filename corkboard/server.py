@@ -117,15 +117,18 @@ class Reply(Exception):
         return self
 
     def vary(self, token):
-        """Say the reply depends on the request header `token`: into a Vary
-        header the reply already has, or as a new one."""
-        for position, (name, value) in enumerate(self.headers):
-            if name.lower() == "vary":
-                named = [part.strip().lower() for part in value.split(",")]
-                if token.lower() not in named and "*" not in named:
-                    self.headers[position] = (name, f"{value}, {token}")
-                return self
-        return self.with_header("Vary", token)
+        """Say the reply depends on the request header `token`, once: into the
+        first Vary header the reply has, or as a new one. Every Vary field and
+        every token in them is looked at, in any case; a `*` is left alone."""
+        fields = [position for position, (name, _) in enumerate(self.headers) if name.lower() == "vary"]
+        named = {part.strip().lower() for position in fields for part in self.headers[position][1].split(",")}
+        if token.lower() in named or "*" in named:
+            return self
+        if not fields:
+            return self.with_header("Vary", token)
+        name, value = self.headers[fields[0]]
+        self.headers[fields[0]] = (name, f"{value}, {token}")
+        return self
 
 
 NOT_FOUND = "Not found.\n"
