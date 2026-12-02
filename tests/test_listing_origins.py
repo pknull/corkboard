@@ -1,13 +1,15 @@
 """host.json's listing_origins: the exact origins whose pages may read /_host/pins.json
 from a visitor's browser. Absent or empty, the board sends no cross-origin header at all."""
 
+import http.client
 import json
 import os
 
 from corkboard import signin
 from corkboard.__main__ import listening_line
-from corkboard.server import Host
-from tests.support import TempDirCase
+from corkboard.server import Host, Reply
+from tests.support import TempDirCase, write_app
+from tests.test_server import ServerCase
 
 GOOD = {"public_url": "https://board.example", "providers": {"google": {"client_id": "abc"}}}
 
@@ -160,6 +162,292 @@ class StartLineTests(TempDirCase):
                               ("https://example.org", "http://localhost:3000"))
         self.assertEqual(line, "corkboard listening on 127.0.0.1:8080; sign-in through: discord, google; "
                                "listing readable from: https://example.org, http://localhost:3000")
+
+
+BASE = "https://board.example"
+ALLOWED = "https://example.org"
+SECOND = "http://localhost:3000"
+JSON_TYPE = "application/json; charset=utf-8"
+LISTING = "/_host/pins.json"
+PROVIDERS = {"google": {"name": "google", "label": "Google", "client_id": "abc", "scope": "openid",
+                        "authorize_url": "https://accounts.example/auth", "token_url": "https://accounts.example/token",
+                        "userinfo_url": "https://accounts.example/me", "id_field": "sub", "name_fields": ["name"],
+                        "client_secret": "s3cret"}}
+
+
+def cross_origin_headers(headers):
+    return sorted(name for name in headers if name.startswith("access-control-")
+                  or name in ("vary", "cross-origin-resource-policy", "timing-allow-origin"))
+
+
+class OriginCase(ServerCase):
+    """A board with a listed pin, a pin behind a code and a markdown pin, and a listing_origins to set."""
+
+    def setUp(self):
+        super().setUp()
+        write_app(self.apps, "alpha", {"title": "Alpha", "listed": True, "published": "2026-08-09"},
+                  {"index.md": "---\nkind: essay\n---\n\n# Post\n\nBody.\n"})
+        write_app(self.apps, "coded", {"title": "Coded", "listed": True, "read": "code", "code": "dice-and-tea"},
+                  {"index.html": "<h1>coded</h1>"})
+
+    def fetch(self, path=LISTING, method="GET", origin=None, headers=None, body=None):
+        sent = dict(headers or {})
+        if origin is not None:
+            sent["Origin"] = origin
+        return self.request(method, path, body=body, headers=sent)
+
+    def raw(self, path=LISTING, method="GET", origins=()):
+        """A request that may carry several Origin headers."""
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            conn.putrequest(method, path, skip_accept_encoding=True)
+            for value in origins:
+                conn.putheader("Origin", value)
+            conn.endheaders()
+            response = conn.getresponse()
+            headers = {}
+            for name, value in response.getheaders():
+                name = name.lower()
+                headers[name] = headers[name] + "\n" + value if name in headers else value
+            return response.status, headers, response.read()
+        finally:
+            conn.close()
+
+
+class AllowedTests(OriginCase):
+    host_options = {"config": {"public_url": BASE, "admins": [], "providers": {},
+                               "listing_origins": [ALLOWED, SECOND]}}
+
+    def test_a_matching_origin_may_read_the_listing(self):
+        status, headers, body = self.fetch(origin=ALLOWED)
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["access-control-allow-origin"], ALLOWED)
+        self.assertEqual(headers["vary"], "Origin")
+        self.assertEqual(headers["content-type"], JSON_TYPE)
+
+    def test_nothing_else_is_granted(self):
+        headers = self.fetch(origin=ALLOWED)[1]
+        self.assertEqual(cross_origin_headers(headers), ["access-control-allow-origin", "vary"])
+        self.assertNotIn("access-control-allow-credentials", headers)
+        self.assertNotEqual(headers["access-control-allow-origin"], "*")
+
+    def test_the_other_configured_origin_gets_its_own_value_not_the_first(self):
+        self.assertEqual(self.fetch(origin=SECOND)[1]["access-control-allow-origin"], SECOND)
+
+    def test_a_matching_head_gets_the_same_headers_and_no_body(self):
+        status, headers, body = self.fetch(origin=ALLOWED)
+        head_status, head_headers, head_body = self.fetch(method="HEAD", origin=ALLOWED)
+        self.assertEqual((head_status, head_body), (200, b""))
+        self.assertEqual(head_headers["access-control-allow-origin"], ALLOWED)
+        self.assertEqual(head_headers["vary"], "Origin")
+        self.assertEqual(head_headers["content-length"], str(len(body)))
+        self.assertEqual(cross_origin_headers(head_headers), cross_origin_headers(headers))
+
+    def test_a_query_string_changes_nothing_about_it(self):
+        headers = self.fetch(LISTING + "?x=1", origin=ALLOWED)[1]
+        self.assertEqual(headers["access-control-allow-origin"], ALLOWED)
+
+    def test_the_header_is_sent_once(self):
+        headers = self.raw(origins=[ALLOWED])[1]
+        self.assertEqual(headers["access-control-allow-origin"], ALLOWED)  # a second line would be joined by a newline
+        self.assertEqual(headers["vary"], "Origin")
+
+    def test_a_non_matching_origin_gets_no_grant_but_the_reply_still_varies(self):
+        for origin in ("https://evil.test", "https://example.net", "http://localhost:3001"):
+            with self.subTest(origin=origin):
+                status, headers, body = self.fetch(origin=origin)
+                self.assertEqual(status, 200)
+                self.assertNotIn("access-control-allow-origin", headers)
+                self.assertEqual(cross_origin_headers(headers), ["vary"])
+                self.assertEqual(headers["vary"], "Origin")
+
+    def test_no_origin_header_gets_no_grant_but_the_reply_still_varies(self):
+        status, headers, body = self.fetch()
+        self.assertEqual(status, 200)
+        self.assertEqual(cross_origin_headers(headers), ["vary"])
+        self.assertEqual(headers["vary"], "Origin")
+
+    def test_a_non_matching_head_varies_too(self):
+        headers = self.fetch(method="HEAD", origin="https://evil.test")[1]
+        self.assertEqual(cross_origin_headers(headers), ["vary"])
+        headers = self.fetch(method="HEAD")[1]
+        self.assertEqual(cross_origin_headers(headers), ["vary"])
+
+    def test_only_the_exact_origin_matches(self):
+        near = [
+            "http://example.org", "https://example.org:443", "https://example.org:8443", "https://example.org:0",
+            "https://EXAMPLE.org", "https://Example.Org", "HTTPS://example.org", "Https://example.org",
+            "https://example.org.", "https://example.org/", "https://example.org//", "https://example.org/x",
+            "https://example.org?", "https://example.org#", "https://example.org.evil.test", "https://evilexample.org",
+            "https://sub.example.org", "https://example.or", "https://xexample.org", "https://example.orgx",
+            "https://example.org:", "https://user@example.org", "https://example.org@evil.test",
+            "https://evil.test/https://example.org", "https://example.org\\@evil.test",
+            "example.org", "//example.org", "https:example.org", "null", "NULL", "*", "",
+            "https://example.org,https://example.net", "https://example.org https://example.net",
+            "https://example.org, https://example.net", "https://example.org\u200b", "https://\uff45xample.org",
+            "http://LOCALHOST:3000", "http://localhost:3000/", "http://localhost", "http://localhost:30000",
+            "http://127.0.0.1:3000", "http://[::1]:3000",
+        ]
+        for origin in near:
+            with self.subTest(origin=origin):
+                try:
+                    status, headers, body = self.fetch(origin=origin)
+                except UnicodeEncodeError:
+                    continue  # a client cannot even send it
+                self.assertEqual(status, 200)
+                self.assertNotIn("access-control-allow-origin", headers)
+                self.assertEqual(cross_origin_headers(headers), ["vary"])
+
+    def test_two_origin_headers_get_no_grant_whichever_order(self):
+        for origins in ([ALLOWED, ALLOWED], [ALLOWED, "https://evil.test"], ["https://evil.test", ALLOWED],
+                        [ALLOWED, SECOND], ["", ALLOWED]):
+            with self.subTest(origins=origins):
+                status, headers, body = self.raw(origins=origins)
+                self.assertEqual(status, 200)
+                self.assertNotIn("access-control-allow-origin", headers)
+                self.assertEqual(cross_origin_headers(headers), ["vary"])
+
+    def test_one_origin_header_is_still_a_grant_through_the_raw_helper(self):
+        # So that the test above fails for the two headers, not for the helper.
+        self.assertEqual(self.raw(origins=[ALLOWED])[1]["access-control-allow-origin"], ALLOWED)
+
+    def test_a_very_long_origin_header_gets_no_grant(self):
+        for origin in (ALLOWED + "a" * 300, ALLOWED + "a" * 5000, "https://" + "a" * 20000, ALLOWED + "a" * 70000):
+            with self.subTest(length=len(origin)):
+                status, headers, body = self.fetch(origin=origin)
+                self.assertNotIn("access-control-allow-origin", headers)
+                self.assertNotIn("access-control-allow-credentials", headers)
+
+    def test_a_long_origin_that_the_server_still_reads_is_answered_normally(self):
+        status, headers, body = self.fetch(origin=ALLOWED + "a" * 5000)
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["vary"], "Origin")
+
+    def test_the_document_the_cache_headers_and_the_type_do_not_depend_on_the_origin(self):
+        expected = self.host.registry.listing(BASE)
+        _, plain_headers, plain = self.fetch()
+        for origin in (None, ALLOWED, SECOND, "https://evil.test", "null"):
+            with self.subTest(origin=origin):
+                status, headers, body = self.fetch(origin=origin)
+                self.assertEqual(body, expected)
+                self.assertEqual(body, plain)
+                for name in ("content-type", "cache-control", "content-length", "content-security-policy"):
+                    self.assertEqual(headers[name], plain_headers[name], name)
+                self.assertEqual(headers["cache-control"], "no-store")
+                self.assertNotIn("set-cookie", headers)
+                self.assertNotIn("etag", headers)
+
+    def test_a_signed_in_visitor_gets_the_same_document_and_grant(self):
+        anyone = self.fetch(origin=ALLOWED)
+        self.host.identify = lambda handler: {"id": "u_root", "name": "Root", "admin": True}
+        again = self.fetch(origin=ALLOWED, headers={"Cookie": "cb_session=whatever"})
+        self.assertEqual(again[2], anyone[2])
+        self.assertEqual(again[1]["access-control-allow-origin"], ALLOWED)
+
+    def test_the_visitors_cookie_is_not_part_of_the_answer_so_a_credentialed_read_is_not_allowed(self):
+        headers = self.fetch(origin=ALLOWED, headers={"Cookie": "cb_session=x"})[1]
+        self.assertNotIn("access-control-allow-credentials", headers)
+
+
+class NowhereElseTests(OriginCase):
+    host_options = {"config": {"public_url": BASE, "admins": [], "providers": PROVIDERS,
+                               "listing_origins": [ALLOWED]}}
+
+    def test_no_other_address_or_answer_carries_a_cross_origin_header_or_a_vary(self):
+        requests = [
+            ("GET", "/"), ("HEAD", "/"), ("GET", "/alpha/"), ("HEAD", "/alpha/"), ("GET", "/alpha"),
+            ("GET", "/alpha/index.html"), ("GET", "/coded/"), ("GET", "/alpha/missing"), ("GET", "/missing/"),
+            ("GET", "/alpha/api/x"), ("POST", "/alpha/api/x"), ("GET", "/favicon.ico"),
+            ("GET", "/_host/theme.css"), ("GET", "/_host/host.css"), ("GET", "/_host/client.js"),
+            ("GET", "/_host/nothing"), ("GET", "/_host/"), ("GET", "/_host"), ("GET", "/_host/pins"),
+            ("GET", "/_host/pins.json/"), ("GET", "/_host/Pins.json"), ("GET", "/_host/pins.json.x"),
+            ("GET", "/_host/login/google?next=/alpha/"), ("GET", "/_host/login/nobody"),
+            ("GET", "/_host/callback/google"), ("GET", "/_host/people"), ("POST", "/_host/people"),
+            ("POST", "/_host/logout"), ("POST", "/_host/enter/coded"), ("GET", "/_host/enter/coded"),
+            ("POST", LISTING), ("PUT", LISTING), ("DELETE", LISTING), ("PATCH", LISTING),
+            ("OPTIONS", LISTING), ("OPTIONS", "/"), ("OPTIONS", "/_host/theme.css"), ("OPTIONS", "/alpha/api/x"),
+            ("POST", "/_host/theme.css"), ("POST", "/"),
+        ]
+        for origin in (ALLOWED, "https://evil.test", None):
+            for method, path in requests:
+                with self.subTest(method=method, path=path, origin=origin):
+                    headers = self.fetch(path, method, origin=origin,
+                                         headers={"Access-Control-Request-Method": "GET",
+                                                  "Access-Control-Request-Headers": "x-custom"},
+                                         body=b"x" if method in ("POST", "PUT", "PATCH", "DELETE") else None)[1]
+                    self.assertEqual(cross_origin_headers(headers), [])
+
+    def test_a_pin_page_with_the_allowed_origin_is_not_readable_across_origins(self):
+        status, headers, body = self.fetch("/alpha/", origin=ALLOWED)
+        self.assertEqual(status, 200)
+        self.assertEqual(cross_origin_headers(headers), [])
+
+    def test_the_methods_the_listing_refuses_are_refused_with_no_grant(self):
+        for method in ("POST", "PUT", "DELETE", "PATCH", "OPTIONS"):
+            with self.subTest(method=method):
+                status, headers, body = self.fetch(LISTING, method, origin=ALLOWED,
+                                                   headers={"Access-Control-Request-Method": "GET"},
+                                                   body=b"x" if method != "OPTIONS" else None)
+                self.assertEqual(status, 405)
+                self.assertEqual(headers["allow"], "GET, HEAD")
+                self.assertEqual(cross_origin_headers(headers), [])
+
+    def test_a_preflight_is_answered_as_any_other_options_request_is(self):
+        status, headers, body = self.fetch(LISTING, "OPTIONS", origin=ALLOWED, headers={
+            "Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "x-custom"})
+        self.assertEqual(status, 405)
+        self.assertEqual(self.fetch("/", "OPTIONS")[0], 405)
+
+
+class NoOriginsTests(OriginCase):
+    """Without the key, or with an empty list, the board is exactly as it was."""
+
+    host_options = {"config": {"public_url": BASE, "admins": [], "providers": {}}}
+
+    def check_none(self):
+        for origin in (None, ALLOWED, "null", "*", "https://example.org.evil.test"):
+            for method in ("GET", "HEAD"):
+                with self.subTest(origin=origin, method=method):
+                    status, headers, body = self.fetch(origin=origin, method=method)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(cross_origin_headers(headers), [])
+                    self.assertEqual(headers["cache-control"], "no-store")
+        self.assertEqual(self.fetch(origin=ALLOWED)[2], self.host.registry.listing(BASE))
+
+    def test_without_the_key_there_is_no_cross_origin_header_and_no_vary(self):
+        self.check_none()
+
+
+class EmptyListTests(NoOriginsTests):
+    host_options = {"config": {"public_url": BASE, "admins": [], "providers": {}, "listing_origins": []}}
+
+
+class NoConfigTests(NoOriginsTests):
+    host_options = {}
+
+    def check_none(self):
+        for origin in (None, ALLOWED):
+            with self.subTest(origin=origin):
+                status, headers, body = self.fetch(origin=origin)
+                self.assertEqual(status, 200)
+                self.assertEqual(cross_origin_headers(headers), [])
+
+
+class VaryTests(TempDirCase):
+    def test_vary_is_added_when_there_is_none(self):
+        self.assertEqual(Reply(200).vary("Origin").headers, [("Vary", "Origin")])
+
+    def test_vary_is_merged_into_an_existing_one(self):
+        self.assertEqual(Reply(200, headers=[("Vary", "Accept-Encoding")]).vary("Origin").headers,
+                         [("Vary", "Accept-Encoding, Origin")])
+        self.assertEqual(Reply(200, headers=[("X", "y"), ("vary", "Cookie, Accept")]).vary("Origin").headers,
+                         [("X", "y"), ("vary", "Cookie, Accept, Origin")])
+
+    def test_a_vary_that_already_names_it_or_is_star_is_left_alone(self):
+        for existing in ("Origin", "accept, ORIGIN", "*"):
+            with self.subTest(existing=existing):
+                self.assertEqual(Reply(200, headers=[("Vary", existing)]).vary("Origin").headers,
+                                 [("Vary", existing)])
 
 
 if __name__ == "__main__":

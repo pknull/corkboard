@@ -1,9 +1,11 @@
 """The HTTP side: routing, the index, static files, and the read gate.
 
 Every reply carries the security headers. Scripts and styles load only from
-this host, pages cannot be framed, and no cross-origin access is offered. The
-one exception is the files of a sandboxed pin, which may run the script written
-into them because the same header puts them outside this site (SANDBOX_CSP).
+this host, pages cannot be framed, and no cross-origin access is offered, except
+that /_host/pins.json may be read from the origins host.json names in
+listing_origins. The one exception to the script rule is the files of a
+sandboxed pin, which may run the script written into them because the same
+header puts them outside this site (SANDBOX_CSP).
 
 Three limits keep one slow or greedy client from holding the host:
 
@@ -113,6 +115,17 @@ class Reply(Exception):
     def with_header(self, name, value):
         self.headers.append((name, value))
         return self
+
+    def vary(self, token):
+        """Say the reply depends on the request header `token`: into a Vary
+        header the reply already has, or as a new one."""
+        for position, (name, value) in enumerate(self.headers):
+            if name.lower() == "vary":
+                named = [part.strip().lower() for part in value.split(",")]
+                if token.lower() not in named and "*" not in named:
+                    self.headers[position] = (name, f"{value}, {token}")
+                return self
+        return self.with_header("Vary", token)
 
 
 NOT_FOUND = "Not found.\n"
@@ -692,10 +705,17 @@ class Handler(BaseHTTPRequestHandler):
             with open(os.path.join(ASSET_DIR, rest), "rb") as handle:
                 raise Reply(200, handle.read(), ASSETS[rest], cache="public")
         if rest == "pins.json":
-            # The index page as data. It asks for no cookie and sends no cross-origin header: it is for
-            # pages on this site and for a script that fetches it, and it says what the index says.
+            # The index page as data. It asks for no cookie, and it says what the index says to every
+            # visitor. It is read by pages on this site and, only from the origins host.json names in
+            # listing_origins, by a script in a visitor's browser: this is the one address that is.
             self._only(method, "GET", "HEAD")
-            raise Reply(200, self.host.registry.listing(self.host.public_url or ""), JSON_UTF8)
+            reply = Reply(200, self.host.registry.listing(self.host.public_url or ""), JSON_UTF8)
+            if self.host.listing_origins:
+                reply.vary("Origin")
+                sent = self.headers.get_all("Origin") or []
+                if len(sent) == 1 and sent[0] in self.host.listing_origins:  # exactly equal, and said once
+                    reply.with_header("Access-Control-Allow-Origin", sent[0])
+            raise reply
         if rest.startswith("enter/"):
             self._enter(method, rest[len("enter/"):])
         if rest == "people":
