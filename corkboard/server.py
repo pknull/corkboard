@@ -146,6 +146,8 @@ class Host:
         self.data_dir = data_dir
         config = config or {"public_url": None, "admins": [], "providers": {}}
         self.public_url = config["public_url"]
+        # Origins whose pages may read /_host/pins.json from a visitor's browser; none is today's behaviour.
+        self.listing_origins = tuple(config.get("listing_origins", ()))
         self.providers = config["providers"]
         self.accounts = Accounts(os.path.join(data_dir, "host.db"), admins=config["admins"])
         # Who is asking: a function from the request handler to a person

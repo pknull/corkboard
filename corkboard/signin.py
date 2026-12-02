@@ -11,8 +11,10 @@ short-lived signed cookie, so nothing is stored for a sign-in nobody finishes.
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
+import re
 import secrets
 import time
 import urllib.error
@@ -105,16 +107,69 @@ def _check_public_url(value):
     return value
 
 
+MAX_LISTING_ORIGINS = 8
+MAX_ORIGIN = 255
+# https only, or http for a machine's own address (development). A host is lower-case
+# letters, digits and hyphens in dot-separated labels (no trailing dot, no wildcard), or
+# one bracketed IPv6 address; an optional port; and nothing after it.
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "[::1]")
+_LABEL = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?"
+_ORIGIN = re.compile(rf"(https?)://({_LABEL}(?:\.{_LABEL})*|\[[0-9a-f:]+\])(?::([1-9][0-9]{{0,4}}))?\Z")
+DEFAULT_PORTS = {"https": "443", "http": "80"}
+
+
+def _check_listing_origins(value):
+    """The origins whose pages may read /_host/pins.json from a visitor's
+    browser: a list of at most MAX_LISTING_ORIGINS exact origins, each
+    scheme://host[:port] and nothing more, written the way a browser writes an
+    Origin header. Scheme and host are put in lower case, which is all that is
+    changed. The messages say which entry, never what it holds."""
+    if not isinstance(value, list):
+        raise ConfigError("listing_origins must be a list of origins")
+    if len(value) > MAX_LISTING_ORIGINS:
+        raise ConfigError(f"listing_origins may hold at most {MAX_LISTING_ORIGINS} origins")
+    kept = []
+    for number, entry in enumerate(value, 1):
+        where = f"listing_origins entry {number}"
+        if not isinstance(entry, str):
+            raise ConfigError(f"{where} must be text")
+        if len(entry) > MAX_ORIGIN:
+            raise ConfigError(f"{where} must be at most {MAX_ORIGIN} characters")
+        found = _ORIGIN.match(entry.lower()) if entry.isascii() else None
+        if found is None:
+            raise ConfigError(f"{where} must be an origin, scheme://host[:port], and nothing more: "
+                              "no path, user name, query or fragment, and no wildcard")
+        scheme, host, port = found.groups()
+        if scheme == "http" and host not in LOCAL_HOSTS:
+            raise ConfigError(f"{where}: http is allowed only for localhost, 127.0.0.1 and [::1]")
+        if port is not None and (int(port) > 65535 or port == DEFAULT_PORTS[scheme]):
+            raise ConfigError(f"{where}: the port must be 1 to 65535 and not the scheme's own, "
+                              "which a browser leaves out")
+        if host.startswith("["):
+            try:
+                same = str(ipaddress.IPv6Address(host[1:-1])) == host[1:-1]
+            except ValueError:
+                same = False
+            if not same:
+                raise ConfigError(f"{where}: an IPv6 address must be written in its short lower-case form")
+        origin = f"{scheme}://{host}" + (f":{port}" if port is not None else "")
+        if origin in kept:
+            raise ConfigError(f"{where} repeats an earlier entry")
+        kept.append(origin)
+    return kept
+
+
 def load_config(path, secrets_dir):
-    """Read host.json. Returns {"public_url", "admins", "providers"}."""
+    """Read host.json. Returns {"public_url", "admins", "providers", "listing_origins"}."""
     try:
         with open(path, "rb") as handle:
             raw = json.loads(handle.read(MAX_REPLY_BYTES).decode("utf-8-sig"))
     except (OSError, UnicodeDecodeError, ValueError):
         raise ConfigError(f"{path} is missing or is not valid JSON") from None
-    if not isinstance(raw, dict) or set(raw) - {"public_url", "admins", "providers"}:
-        raise ConfigError("host config: only public_url, admins and providers are understood")
+    if not isinstance(raw, dict) or set(raw) - {"public_url", "admins", "providers", "listing_origins"}:
+        raise ConfigError("host config: only public_url, admins, providers and listing_origins are understood")
     public_url = _check_public_url(raw.get("public_url"))
+    listing_origins = _check_listing_origins(raw["listing_origins"]) if "listing_origins" in raw else []
     admins = raw.get("admins", [])
     if not isinstance(admins, list) or not all(isinstance(a, str) and ":" in a for a in admins):
         raise ConfigError('admins must be a list of "provider:id" strings')
@@ -151,7 +206,8 @@ def load_config(path, secrets_dir):
             raise ConfigError(f"provider {name}: the client secret file is empty")
         spec["name"] = name
         providers[name] = spec
-    return {"public_url": public_url, "admins": admins, "providers": providers}
+    return {"public_url": public_url, "admins": admins, "providers": providers,
+            "listing_origins": listing_origins}
 
 
 def safe_next(value):

@@ -19,6 +19,16 @@ def port_number(text):
     return number
 
 
+def listening_line(bind, port, providers, origins):
+    """What the host logs when it starts. The origins that may read the listing
+    from a visitor's browser are named only when there are some."""
+    line = (f"corkboard listening on {bind}:{port}; sign-in through: "
+            + (", ".join(sorted(providers)) or "nobody (no --config)"))
+    if origins:
+        line += "; listing readable from: " + ", ".join(origins)
+    return line
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ["check"]:
@@ -55,8 +65,7 @@ def main(argv=None):
         return 2
 
     signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown).start())
-    host.log(f"corkboard listening on {options.bind}:{server.server_address[1]}; sign-in through: "
-             + (", ".join(sorted(host.providers)) or "nobody (no --config)"))
+    host.log(listening_line(options.bind, server.server_address[1], host.providers, host.listing_origins))
     try:
         server.serve_forever()
     except KeyboardInterrupt:
