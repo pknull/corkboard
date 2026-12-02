@@ -288,6 +288,7 @@ def check(folder, data_dir=None, name=None):
         f"listed:    {'yes, title and description shown on the index' if spec['listed'] else 'no'}",
         f"sandbox:   {'yes, each page runs outside the site with only what is written into it' if spec['sandbox'] else 'no'}",
         f"expires:   {spec['expires'] or 'never'}",
+        f"published: {spec['published'] or 'none'}",
         f"files:     {len(app.files)}, {size} bytes",
     ]
     for collection, details in spec["collections"].items():

@@ -21,7 +21,8 @@ MAX_FIELDS = 32
 MAX_TEXT = 4000
 MAX_CHOICES = 100
 
-TOP_KEYS = ("title", "description", "read", "code", "write", "listed", "expires", "sandbox", "collections")
+TOP_KEYS = ("title", "description", "read", "code", "write", "listed", "expires", "published", "sandbox",
+            "collections")
 COLLECTION_KEYS = ("max", "one_per_user", "unique", "parent", "max_per_parent", "unique_in_parent", "fields")
 FIELD_KEYS = {
     "text": ("type", "label", "required", "max", "multiline"),
@@ -74,12 +75,12 @@ def _one_of(value, where, choices):
 
 
 def _date(value, where):
+    if not isinstance(value, str) or not ISO_DATE.match(value):
+        raise ManifestError(f"{where} must be a date written YYYY-MM-DD, such as 2026-08-09")
     try:
-        if not isinstance(value, str) or not ISO_DATE.match(value):
-            raise ValueError
         datetime.date.fromisoformat(value)
     except ValueError:
-        raise ManifestError(f"{where} must be a date written YYYY-MM-DD") from None
+        raise ManifestError(f"{where}: {value} is not a date on the calendar") from None
     return value
 
 
@@ -198,6 +199,7 @@ def validate(raw):
         "write": _one_of(raw.get("write", "none"), "write", ("none", "signin", "people")),
         "listed": _bool(raw.get("listed", False), "listed"),
         "expires": _date(raw["expires"], "expires") if "expires" in raw else None,
+        "published": _date(raw["published"], "published") if "published" in raw else None,
         "sandbox": _bool(raw.get("sandbox", False), "sandbox"),
         "collections": {},
     }

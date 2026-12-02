@@ -293,8 +293,10 @@ def index_page(apps, admin=False):
         return page("Corkboard", "<h1>Corkboard</h1>\n<p>Nothing is pinned here.</p>" + people)
     items = []
     for app in apps:
+        published = app.manifest["published"]
+        date = f' <time datetime="{html.escape(published)}">{html.escape(published)}</time>' if published else ""
         items.append(
-            f'<li><a href="/{app.name}/">{html.escape(app.manifest["title"])}</a>{LOCKS[app.manifest["read"]]}'
+            f'<li><a href="/{app.name}/">{html.escape(app.manifest["title"])}</a>{date}{LOCKS[app.manifest["read"]]}'
             f'<span>{html.escape(app.manifest["description"])}</span></li>')
     return page("Corkboard", "<h1>Corkboard</h1>\n<ul class=\"pins\">\n" + "\n".join(items) + "\n</ul>" + people)
 

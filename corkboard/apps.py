@@ -14,6 +14,7 @@ app never holds up requests for another, and a folder that cannot be loaded for
 any reason becomes an app with an error; it never raises into a request.
 """
 
+import datetime
 import json
 import os
 import re
@@ -172,6 +173,11 @@ def load(name, app_dir, log, scanned=None):
     return App(name, signature, manifest=manifest, files=files)
 
 
+def _days_before(published):
+    """A sort key that puts later dates first; 0 for no date."""
+    return -datetime.date.fromisoformat(published).toordinal() if published else 0
+
+
 class Registry:
     def __init__(self, apps_dir, check_interval=1.0, log=None):
         self.apps_dir = apps_dir
@@ -239,8 +245,11 @@ class Registry:
         return sorted(found, key=lambda app: (app.manifest["title"].lower(), app.name))
 
     def listed(self):
-        """Working apps that ask to appear on the index, ordered by title."""
-        return [app for app in self._working() if app.manifest["listed"]]
+        """Working apps that ask to appear on the index: those with a publish
+        date first, newest first, then the rest; by title within each."""
+        shown = [app for app in self._working() if app.manifest["listed"]]
+        return sorted(shown, key=lambda app: (app.manifest["published"] is None,
+                                              _days_before(app.manifest["published"])))
 
     def kept(self):
         """Working apps that keep reading or writing to some people, ordered

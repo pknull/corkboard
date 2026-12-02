@@ -20,6 +20,7 @@ main.wide { max-width: 64rem; margin-top: 6vh; }
   vertical-align: 0.15em;
 }
 .pins span { display: block; color: var(--cb-muted); }
+.pins time { margin-left: var(--cb-space-2); color: var(--cb-muted); font-size: var(--cb-size-sm); white-space: nowrap; }
 
 /* The prompt for a code. */
 main > form { display: grid; gap: var(--cb-space-2); margin-bottom: var(--cb-space-5); }
