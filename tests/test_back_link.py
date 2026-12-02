@@ -3,10 +3,12 @@ page and the index. Where it goes is decided for each request from its Referer,
 which is a stranger's text on its way into a page, so what is refused is tested
 by the bytes: a refused Referer is answered exactly as no Referer is."""
 
+import html
 import os
 import re
 import socket
 import time
+import urllib.parse
 from unittest import mock
 
 from corkboard import apps, markdown, signin
@@ -206,7 +208,7 @@ class UsableTests(BackCase):
                    "https://other.example.org/notes/list?tag=a&amp;n=2", "Back to other.example.org")
 
     def test_the_address_is_rebuilt_from_its_parts(self):
-        self.check("HTTPS://Other.Example.ORG:0443/A/B?C=D#", "https://other.example.org:443/A/B?C=D",
+        self.check("HTTPS://other.example.org:443/A/B?C=D#", "https://other.example.org/A/B?C=D",
                    "Back to other.example.org")
 
     def test_another_page_on_this_board(self):
@@ -253,8 +255,8 @@ class UsableTests(BackCase):
         self.check("https://xn--bcher-kva.example.org/", "https://xn--bcher-kva.example.org/",
                    "Back to xn--bcher-kva.example.org")
 
-    def test_an_ipv6_host(self):
-        self.check("http://[2001:DB8::1]:8080/x", "http://[2001:db8::1]:8080/x", "Back to [2001:db8::1]")
+    def test_the_ipv6_loopback_host(self):
+        self.check("http://[::1]:8080/x", "http://[::1]:8080/x", "Back to [::1]")
 
     def test_a_port_is_kept_in_the_address_and_left_off_the_label(self):
         self.check("https://other.example.org:8443/x", "https://other.example.org:8443/x",
@@ -290,10 +292,9 @@ class PublicAddressTests(BackCase):
     host_options = {"config": {"public_url": "https://board.example.org", "admins": [], "providers": {}}}
 
     def test_a_page_under_the_public_address_is_this_board(self):
-        for referer in ("https://board.example.org/shelf/", "https://Board.Example.ORG:443/shelf/"):
+        for referer in ("https://board.example.org/shelf/", "HTTPS://board.example.org:443/shelf/"):
             body = self.fetch(PAGE, referer)[2]
-            href = referer.replace("Board.Example.ORG", "board.example.org")
-            self.assertEqual(self.link_of(body), back(href, "Back", rel=False))
+            self.assertEqual(self.link_of(body), back("https://board.example.org/shelf/", "Back", rel=False))
 
     def test_the_page_itself_under_the_public_address_is_none(self):
         self.assert_none_given(PAGE, self.fetch(PAGE, "https://board.example.org/post/"))
@@ -305,6 +306,64 @@ class PublicAddressTests(BackCase):
                               (f"{self.here}/shelf/", "127.0.0.1")):
             with self.subTest(referer):
                 self.assertEqual(self.link_of(self.fetch(PAGE, referer)[2]), back(referer, f"Back to {host}"))
+
+
+# A host is followed only when it is spelled the way a browser serialises it, by the rule host.json's
+# listing_origins is held to: a browser reads any of these as another host than the one written, or
+# refuses it, or would have written it otherwise. Upper case is refused, not lower-cased.
+ODD_HOSTS = (
+    "010.0.0.1", "2130706433", "example.123", "xn--", "xn--.example.org", "example.xn--",
+    "Other.example.org", "OTHER.EXAMPLE.ORG", "LocalHost",
+    "192.0.2.1", "127.1", "127.0.0.2", "127.0.0.01", "0x7f000001", "example.0x1f", "999.999.999.999",
+    "[2001:db8::1]", "[2001:DB8::1]", "[0:0:0:0:0:0:0:1]", "[::0001]", "[::ffff:127.0.0.1]", "[::]",
+    "-a.example.org", "a-.example.org", "a..example.org", ".example.org", "example.org.", "a_b.example.org",
+    "a" * 250 + ".org",
+)
+# After the host: a port that no browser would write.
+ODD_PORTS = (":", ":0", ":00", ":0443", ":08443", ":65536", ":100000")
+# (Referer, the address followed, the host in it and in the label)
+SOUND_HOSTS = (
+    ("https://other.example.org/", "https://other.example.org/", "other.example.org"),
+    ("http://localhost:8080/x", "http://localhost:8080/x", "localhost"),
+    ("http://127.0.0.1:1/", "http://127.0.0.1:1/", "127.0.0.1"),
+    ("http://[::1]:65535/x", "http://[::1]:65535/x", "[::1]"),
+    ("https://xn--bcher-kva.example.org/", "https://xn--bcher-kva.example.org/", "xn--bcher-kva.example.org"),
+    ("https://a--b.example.org/", "https://a--b.example.org/", "a--b.example.org"),
+    ("https://1.example.org/", "https://1.example.org/", "1.example.org"),
+    ("https://" + "a" * 249 + ".org/", "https://" + "a" * 249 + ".org/", "a" * 249 + ".org"),
+    ("https://other.example.org:443/x", "https://other.example.org/x", "other.example.org"),
+    ("http://other.example.org:80/x", "http://other.example.org/x", "other.example.org"),
+    ("https://other.example.org:80/x", "https://other.example.org:80/x", "other.example.org"),
+    ("http://other.example.org:443/x", "http://other.example.org:443/x", "other.example.org"),
+    ("HTTP://localhost:80?q=1", "http://localhost?q=1", "localhost"),
+)
+
+
+class HostTests(BackCase):
+    def test_a_host_a_browser_would_not_write_that_way_is_answered_as_none(self):
+        referers = [f"https://{host}/" for host in ODD_HOSTS]
+        referers += [f"https://other.example.org{port}/" for port in ODD_PORTS]
+        referers += [f"http://[::1]{port}/" for port in ODD_PORTS]
+        for path in BOTH:
+            for referer in referers:
+                with self.subTest(path=path, referer=referer[:80]):
+                    self.assert_none_given(path, self.fetch(path, referer))
+
+    def test_a_followed_address_and_its_label_name_the_same_host(self):
+        for path in BOTH:
+            for referer, href, host in SOUND_HOSTS:
+                with self.subTest(path=path, referer=referer[:80]):
+                    found = re.fullmatch(r'<nav class="cb-back"><a href="([^"]*)" rel="noreferrer">'
+                                         r'Back to ([^<]*)</a></nav>\n',
+                                         self.link_of(self.fetch(path, referer)[2]).decode("utf-8"))
+                    followed, shown = html.unescape(found[1]), html.unescape(found[2])
+                    self.assertEqual(followed, href)
+                    netloc = urllib.parse.urlsplit(followed).netloc
+                    self.assertEqual(re.sub(r":[0-9]+\Z", "", netloc), host)
+                    if len(host) > 60:
+                        self.assertEqual(shown, "…" + host[-59:])
+                    else:
+                        self.assertEqual(shown, host)
 
 
 class RefusedTests(BackCase):

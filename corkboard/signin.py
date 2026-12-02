@@ -118,9 +118,21 @@ MAX_HOST = 253
 # port, 1 to 65535 with no leading zero, and nothing after it.
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "[::1]")
 _LABEL = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?"
-_ORIGIN = re.compile(rf"(https?)://({_LABEL}(?:\.{_LABEL})*|\[::1\])(?::([1-9][0-9]{{0,4}}))?\Z")
+_DNS_NAME = rf"{_LABEL}(?:\.{_LABEL})*"
+_ORIGIN = re.compile(rf"(https?)://({_DNS_NAME}|\[::1\])(?::([1-9][0-9]{{0,4}}))?\Z")
+_HOST_NAME = re.compile(_DNS_NAME + r"\Z")
 DEFAULT_PORTS = {"https": "443", "http": "80"}
 _NUMERIC_LAST_LABEL = re.compile(r"[0-9]+\Z|0x[0-9a-f]*\Z")  # a browser reads such a host as an IPv4 address
+
+
+def browser_host(host):
+    """Whether host is spelled as a browser serialises one, in the forms
+    accepted above: such a DNS name, or one of LOCAL_HOSTS. The link back
+    (backlink.py) holds a Referer's host to the same rule."""
+    if host in LOCAL_HOSTS:
+        return True
+    return (len(host) <= MAX_HOST and _HOST_NAME.match(host) is not None
+            and not _NUMERIC_LAST_LABEL.match(host.rsplit(".", 1)[-1]))
 
 
 def _check_listing_origins(value):
@@ -147,7 +159,7 @@ def _check_listing_origins(value):
                               "lower case, a DNS name (an international name in its xn-- form) or localhost, "
                               "127.0.0.1 or [::1], no path, user name, query or fragment, and no wildcard")
         scheme, host, port = found.groups()
-        if host not in LOCAL_HOSTS and (len(host) > MAX_HOST or _NUMERIC_LAST_LABEL.match(host.rsplit(".", 1)[-1])):
+        if not browser_host(host):
             raise ConfigError(f"{where}: the host must be a DNS name of at most {MAX_HOST} characters whose last "
                               "label is not a number, or one of localhost, 127.0.0.1 and [::1]")
         if scheme == "http" and host not in LOCAL_HOSTS:

@@ -6,44 +6,37 @@ The Referer is a stranger's text on its way into a page, so what is followed is
 narrow: one header, on a request the header parser found no fault in, that is a
 plain absolute http or https address with a host and no user name, no longer
 than MAX_REFERRER characters, of printable ASCII without a space, quote, angle
-bracket or backslash, and not the address of the page being served. It is never
-copied: the address is written again from its parts, without the fragment.
+bracket or backslash, and not the address of the page being served. The host and
+port must be spelled as a browser serialises them, so that a browser goes where
+the label says: nothing odd is corrected. The address is never copied: it is
+written again from its parts, without the fragment or the scheme's own port.
 Anything else is as if no Referer had been sent.
 """
 
 import html
-import ipaddress
 import re
 import urllib.parse
+
+from . import signin
 
 MAX_REFERRER = 2000
 MAX_HOST_SHOWN = 60
 # Anything that is not printable ASCII (a control character, any whitespace, a byte above ~), and
 # the printable characters that are refused as well. A browser percent-encodes all of these but '.
 UNUSABLE = re.compile(r"""[^!-~]|["'<>\\]""")
-# A host, a DNS name or a bracketed IPv6 address, and maybe a port. No @, so no user name.
-AUTHORITY = re.compile(r"(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(?::([0-9]{0,5}))?\Z")
+# A host, maybe in brackets, and maybe a port. No @, so no user name.
+AUTHORITY = re.compile(r"(\[[^\[\]]*\]|[^\[\]:@]+)(?::([0-9]{0,5}))?\Z")
+SENT_PORT = re.compile(r"[1-9][0-9]*\Z")  # as a browser writes one
 DEFAULT_PORTS = {"http": 80, "https": 443}
 LINK = '<nav class="cb-back"><a href="{href}"{rel}>{label}</a></nav>\n'
 HOME = LINK.format(href="/", rel="", label="Back to the board")
 
 
-def _authority(text):
-    """(host in lower case, port or None) of the host[:port] of an address, or None."""
-    found = AUTHORITY.match(text)
-    if found is None:
-        return None
-    host, port = found.group(1).lower(), found.group(2)
-    if host.startswith("["):
-        try:
-            ipaddress.IPv6Address(host[1:-1])
-        except ValueError:
-            return None
-    elif not host.strip("._-"):
-        return None
-    if not port:
-        return host, None
-    return (host, int(port)) if 0 < int(port) <= 65535 else None
+def _normal(scheme, host, port):
+    """(host in lower case, port or None for the scheme's own), from the two as
+    written: what the Referer and the board's own address are compared as."""
+    number = int(port) if port else None
+    return host.lower(), None if number == DEFAULT_PORTS[scheme] else number
 
 
 class _Address:
@@ -52,10 +45,6 @@ class _Address:
     def __init__(self, scheme, host, port, path, query):
         self.scheme, self.host, self.port, self.path, self.query = scheme, host, port, path, query
 
-    @property
-    def origin(self):
-        return self.scheme, self.host, self.port or DEFAULT_PORTS[self.scheme]
-
     def __str__(self):
         port = "" if self.port is None else f":{self.port}"
         query = f"?{self.query}" if self.query else ""
@@ -63,7 +52,7 @@ class _Address:
 
 
 def _parse(value):
-    """value as an _Address, or None if it may not be followed."""
+    """value, a Referer, as an _Address, or None if it may not be followed."""
     if len(value) > MAX_REFERRER or UNUSABLE.search(value):
         return None
     try:
@@ -72,10 +61,15 @@ def _parse(value):
         return None
     if parts.scheme not in DEFAULT_PORTS:
         return None
-    authority = _authority(parts.netloc)
-    if authority is None:
+    found = AUTHORITY.match(parts.netloc)
+    if found is None:
         return None
-    return _Address(parts.scheme, *authority, parts.path, parts.query)
+    host, port = found.groups()
+    if not signin.browser_host(host):
+        return None
+    if port is not None and not (SENT_PORT.match(port) and int(port) <= 65535):
+        return None
+    return _Address(parts.scheme, *_normal(parts.scheme, host, port), parts.path, parts.query)
 
 
 def _on_board(found, public_url, host_header):
@@ -83,10 +77,14 @@ def _on_board(found, public_url, host_header):
     the host has one configured, and otherwise of the name the request was made
     to, which does not say whether that was by http or https."""
     if public_url:
-        board = _parse(public_url)
-        return board is not None and found.origin == board.origin
-    here = _authority(host_header)
-    return here is not None and found.origin[1:] == (here[0], here[1] or DEFAULT_PORTS[found.scheme])
+        parts = urllib.parse.urlsplit(public_url)
+        if found.scheme != parts.scheme:
+            return False
+        written = parts.netloc
+    else:
+        written = host_header
+    here = AUTHORITY.match(written)
+    return here is not None and (found.host, found.port) == _normal(found.scheme, *here.groups())
 
 
 def link(headers, target, public_url, fallback, sound):

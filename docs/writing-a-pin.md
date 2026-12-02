@@ -389,9 +389,19 @@ one, on a request with no fault in its headers, and it is an absolute `http` or
 characters, all printable ASCII with no space, quote (`"` or `'`), `<`, `>` or
 backslash (percent-encoded forms of these are fine and stay encoded), and not
 the address of the page being served. The link is written again from the
-address's scheme, host, port, path and query, without any `#` part. The label
-shows at most 60 characters of the host, its end when it is longer. A link to
-another site carries `rel="noreferrer"`.
+address's scheme, host, port, path and query, without any `#` part and without
+the scheme's own port. The label shows at most 60 characters of the host, its
+end when it is longer. A link to another site carries `rel="noreferrer"`.
+
+The host and port must be written as a browser writes them, the host by the
+rule for a [`listing_origins`](#reading-it-from-another-site) entry: a DNS name of
+lower-case letters, digits and hyphens in dot-separated labels (no empty label,
+none starting or ending with a hyphen, no dot at the end, the last label not a
+number, at most 253 characters; an international name in its `xn--` form), or
+exactly `localhost`, `127.0.0.1` or `[::1]`; a port is 1 to 65535 with no
+leading zero. Nothing is corrected: an upper-case host, any other IP address or
+any other spelling counts as no referrer. A board reached by another IP address
+therefore never shows "Back".
 
 Because the page now differs by who asks, every markdown page and the index say
 `Vary: Referer`. A markdown page whose link follows the `Referer` is
