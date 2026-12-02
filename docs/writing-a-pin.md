@@ -14,9 +14,11 @@ night-poll/
 
 A page takes the board's look with one line in its `<head>`:
 `<link rel="stylesheet" href="/_host/theme.css">`. See [The look](#the-look).
+A page may instead be written in markdown, `www/index.md` in place of
+`index.html`, and the board renders it: see [Markdown pages](#markdown-pages).
 
-`examples/` holds three complete pins: a public static page, a read-only page
-behind a code, and a poll with sign-in.
+`examples/` holds four complete pins: a public static page, a read-only page
+behind a code, a poll with sign-in, and a dated post written in markdown.
 
 Check a folder before pinning it:
 
@@ -51,11 +53,17 @@ and exits non-zero on any problem.
 | `write` | `none`: nobody. `signin`: any signed-in person who can read the pin. `people`: only accounts an admin has let write | `none` |
 | `listed` | `true` shows the title and description on the board's index, to everyone | `false` |
 | `expires` | `YYYY-MM-DD`. After that day (UTC) nothing can be added, changed or removed | never |
+| `published` | `YYYY-MM-DD`, a calendar date, which may be in the future. Shown as given beside the title on the index and under it on a markdown page | none |
 | `sandbox` | `true` for a page made elsewhere, served outside the site; see below. Needs `write: none` and no collections | `false` |
 | `collections` | the data the pin stores, below | none |
 
 Unknown or repeated keys are refused. `write: signin` and `write: people` need
 at least one collection.
+
+The index lists pins with a `published` date first, newest first, then the
+rest by title; pins of the same date go by title. Only a `listed` pin is on
+the index, whatever its date. A date of the wrong shape, such as `2026-8-9`,
+or one not on the calendar, such as `2026-02-30`, is refused.
 
 The combinations of `read` and `write`:
 
@@ -226,8 +234,10 @@ sandboxed pin. An ordinary pin's page must work within it:
 - The page cannot be framed, and cannot submit a form to another site.
 
 Served file types: html, css, js, json, txt, svg, png, jpg, gif, webp, ico,
-woff2. At most 200 files of at most 5 MiB each. Hidden files, links and other
-types are skipped; `check` says which. File names use letters, digits, `.`,
+woff2, and `.md`, which is served rendered as a page: see
+[Markdown pages](#markdown-pages). At most 200 files of at most 5 MiB each,
+markdown pages included. Hidden files, links and other types are skipped;
+`check` says which. File names use letters, digits, `.`,
 `_` and `-`. Nothing outside `www/` is ever served, including `app.json`.
 
 Link to the pin's own files with relative addresses (`style.css`, not
@@ -291,6 +301,140 @@ nothing of the board's keeps its own look, which is allowed.
 
 A sandboxed page cannot link the theme and carries a copy of it instead: see
 [A page made elsewhere](#a-page-made-elsewhere).
+
+## Markdown pages
+
+A file `www/x.md` is a page written in markdown. The board renders it and
+serves it at the address `www/x.html` would have: `www/index.md` is the pin's
+front page, `www/notes/more.md` is served as `notes/more.html`. The `.md` file
+itself is never served. A folder holding both `x.md` and `x.html` is refused,
+and so is one holding two pages for the same address.
+
+```
+post/
+  app.json          title, description, published
+  www/
+    index.md        the page, in markdown
+    photo.jpg       an image the page shows
+```
+
+The page's title, description and date come from `app.json` and from nowhere
+else. A markdown page has no frontmatter: a file that starts with a block such
+as `---` / `title: ...` / `---` is refused, and `check` says to move those
+facts into `app.json`.
+
+The board writes the whole page: the pin's title as its heading, the
+`published` date under it when there is one, the rendered body, and a link
+back to the board's index. It links the board's theme and nothing else, and
+has no script and no inline style, so it fits the content policy unchanged.
+Start the body's own headings at `##`: a `#` heading is a second top-level
+heading under the title.
+
+It is rendered when the board loads the pin, which it does on the first
+request after the folder changes, and kept with the pin until the next change;
+it is not rendered on every request. Who may read it is the pin's own rule,
+as for its files: a page behind a code or a list of people is no more
+reachable rendered than the files beside it.
+
+A sandboxed pin's markdown is not rendered: `check` refuses a sandboxed pin
+holding a `.md` file.
+
+### What is rendered
+
+As [CommonMark](https://spec.commonmark.org/) has them:
+
+- paragraphs, and hard line breaks: two spaces or a `\` at the end of a line
+- headings written `#` to `######`
+- emphasis and strong emphasis, with `*` or `_`
+- code in a line, between backticks, and fenced code blocks between lines of
+  three backticks or tildes; the word after the opening fence is dropped, so
+  code is not highlighted
+- links, `[text](address "title")`, and images, `![description](address)`
+- bullet and numbered lists, and one list inside another
+- blockquotes, three deep at most
+- rules: `---`, `***` or `___` on a line of their own, after a blank line
+- backslash escapes, such as `\*` for an asterisk
+- HTML comments, `<!-- ... -->`, which are left out of the page
+
+And abbreviations, which CommonMark does not have:
+
+```
+The BBSes are gone.
+
+*[BBSes]: Bulletin Board Systems
+```
+
+A definition line is left out of the page, and every use of the word on the
+page, as a whole word, shows its meaning when pointed at: before or after the
+definition, in headings and link text, but not inside code or an image's
+description. At most 100 per page; a word of at most 64 characters, a meaning
+of at most 200. A word defined twice takes the later meaning.
+
+A post's closing photo and line are plain markdown at the end of the page:
+
+```
+![The harbour at dusk](harbour.jpg)
+
+*Until next time.*
+```
+
+### What is not rendered
+
+Each of these shows as the text written, never as markup, and `check` refuses
+the page and names the line:
+
+- raw HTML, such as `<b>` or `<div>`: shown as text, never passed through
+- tables, footnotes, reference-style links (`[text][label]`), attribute lists
+  (`{: .class}`) and definition lists (`Term` / `: meaning`)
+- autolinks such as `<https://example.org>`: write `[text](address)`
+- headings underlined with `===` or `---` (the `---` line becomes a rule)
+- code indented by four spaces: fence it
+- character references such as `&amp;` or `&#169;`: write the character
+- a list inside a list inside a list: the third level shows as text in the
+  item above; a fourth `>`: the deeper quote marker shows as text
+- an HTML comment that is not closed, which hides the rest of the page, and
+  text after `-->` on the comment's last line, which is left out
+
+### Addresses
+
+A link may go to `http:`, `https:` or `mailto:`, to a path on this site
+(`/other-pin/`), or to a relative address inside the pin (`notes.html`,
+`../index.html` from a page in a folder). An image may use the same, except
+`mailto:`. Anything else is shown as the text written and refused by `check`:
+`javascript:`, `data:` and every other scheme, an address starting `//`, one
+holding a backslash, a control character or a character reference, and a
+relative address whose `..` climbs out of the pin.
+
+An image shows a file in the pin's folder as it is; the board resizes nothing.
+`check` refuses a page whose image names a file the pin does not serve. An
+image from another site is rendered but does not load, because the content
+policy loads images only from the board: put the file in the pin.
+
+### Limits
+
+A page is at most 256 KiB as written and 2 MiB rendered; a pin's markdown
+pages together are at most 1 MiB as written and 4 MiB rendered. A page over
+its limit, or not UTF-8, is not rendered, and `check` refuses it. Containers
+nest as said above and emphasis 16 deep; deeper emphasis shows its asterisks.
+Rendering takes time in proportion to the page, whatever is written in it: a
+200 KB page built to be slow renders in well under a second. Pages render one
+at a time across the board.
+
+### What `check` says
+
+```
+published: 2026-12-01
+page:      www/index.md, served as index.html: 3 headings, 7 paragraphs, 2 links, 1 image, ...
+```
+
+and, for a page with something it will not render:
+
+```
+PROBLEM: www/index.md: these parts will not render as markdown
+  line 12: raw HTML is not supported and shows as text: '<b>'
+  line 20: a table is not supported and shows as text
+not ready to pin
+```
 
 ## The client script
 

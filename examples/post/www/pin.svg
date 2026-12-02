@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="160" viewBox="0 0 320 160" role="img">
+  <title>A note pinned to a corkboard</title>
+  <rect width="320" height="160" rx="8" fill="#b57614"/>
+  <rect x="96" y="34" width="128" height="100" rx="2" fill="#fbf1c7" transform="rotate(-3 160 84)"/>
+  <path d="M120 72h80M120 88h64M120 104h72" stroke="#7c6f64" stroke-width="4" stroke-linecap="round"
+        transform="rotate(-3 160 84)"/>
+  <circle cx="160" cy="44" r="10" fill="#cc241d"/>
+  <circle cx="157" cy="41" r="3" fill="#fb4934"/>
+</svg>

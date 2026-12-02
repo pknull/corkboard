@@ -8,7 +8,7 @@ Standard library only. Python 3.12.
 
 - [Writing a pin](docs/writing-a-pin.md): the manifest, collections, the page
   rules and the client script, in full.
-- `examples/`: three complete pins.
+- `examples/`: four complete pins, one of them a dated post in markdown.
 - `deploy/docker-compose.example.yml`: the host in one hardened container.
 
 ## A pin
@@ -17,7 +17,7 @@ Standard library only. Python 3.12.
 my-page/
   app.json        title, who may read, who may write, shape of any data
   www/
-    index.html    required
+    index.html    required, or index.md: a page in markdown the board renders
     ...           scripts, styles, images
 ```
 
@@ -42,6 +42,7 @@ Behind an access code:
 | `write` | `none`, `signin`, `people` | `none` |
 | `listed` | `true` to appear on the index. This publishes the title and description to everyone, also for a pin behind a code. | `false` |
 | `expires` | a calendar date, `YYYY-MM-DD` | none |
+| `published` | a calendar date, `YYYY-MM-DD`, shown beside the title on the index | none |
 | `sandbox` | `true` for a page made elsewhere: served unchanged, outside the site | `false` |
 | `collections` | the data a pin stores; see [Writing a pin](docs/writing-a-pin.md) | none |
 
@@ -49,8 +50,12 @@ Unknown and repeated keys are refused, so a misspelt setting fails loudly. A
 pin that cannot be loaded for any reason answers 503 and the reason is logged;
 other pins and the index are unaffected.
 
+The index lists the `listed` pins with a `published` date first, newest
+first, then the rest by title.
+
 Served file types: html, css, js, json, txt, svg, png, jpg, gif, webp, ico,
-woff2. Hidden files and anything else are not served. Links are never followed:
+woff2; and `.md`, served rendered (below). Hidden files and anything else are
+not served. Links are never followed:
 not a linked pin folder, `www/`, `app.json`, or anything inside `www/`.
 `app.json` is outside `www/` and is never served. A pin may hold at most 200
 servable files of at most 5 MiB each.
@@ -66,6 +71,33 @@ Shared with named people:
 
 Such a pin is read only by signing in, and only by the accounts an admin has
 put on its list; see [People](#people).
+
+## Markdown pages
+
+A file `www/x.md` is a page written in markdown. The board renders it with
+its own small renderer, standard library only, and serves it at the address
+`www/x.html` would have; `www/index.md` is the front page. The `.md` file
+itself is not served, and `x.md` beside `x.html` is refused. The page's title,
+description and date come from `app.json`; a file starting with frontmatter is
+refused. The board writes the whole page around the body: the title, the date,
+a link back to the index, and the theme, with no script and no inline style.
+
+It renders paragraphs, `#` headings, emphasis, code, links, images, lists two
+deep, blockquotes three deep, fenced code, rules, hard breaks, backslash
+escapes, abbreviation definitions (`*[BBSes]: Bulletin Board Systems`) and
+comments, which are left out. Raw HTML, tables, footnotes, reference-style
+links, attribute lists, definition lists, autolinks, underlined headings,
+indented code and character references show as the text written, and `check`
+refuses the page and names the line. A link or image may go only to `http:`,
+`https:`, `mailto:` (links only), this site, or a file in the pin; any other
+address shows as text and is refused.
+
+A page renders when the board loads its pin, once per change, not per request,
+behind the pin's own gate. A page is at most 256 KiB as written and 2 MiB
+rendered, a pin's pages together 1 MiB and 4 MiB, and rendering takes time in
+proportion to the page whatever is in it. A sandboxed pin's markdown is not
+rendered. The full list, and what each refusal looks like, is in
+[Writing a pin](docs/writing-a-pin.md#markdown-pages).
 
 ## Run it
 
@@ -116,8 +148,9 @@ python3 -m unittest discover -s tests -t .
 
 ## What exists
 
-Built: manifest validation, the app loader with reload on change, the index,
-static files with conditional requests, the access-code gate with a signed
+Built: manifest validation, the app loader with reload on change, the index
+ordered by publish date, static files with conditional requests, markdown
+pages rendered by the board, the access-code gate with a signed
 cookie, limits on wrong codes and on slow clients, the record validator, the
 per-pin SQLite store, and the JSON data API:
 
@@ -396,3 +429,8 @@ not run yet. The sandboxed
 kind was checked the same way in Chromium only; other browsers are untried.
 So was the People page: giving and taking back access, and what each of the
 three kinds of visitor sees.
+Markdown pages are tested against a table of inputs and their exact output,
+hostile inputs among them with their time measured, and were fuzzed for
+markup the renderer did not choose. A long real post rendered with nothing
+refused and was looked at in headless Chrome, light and dark, at desktop and
+phone widths, with no content-policy errors.

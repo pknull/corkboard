@@ -3,6 +3,7 @@
 import os
 import unittest
 
+from corkboard import apps
 from corkboard.check import check
 
 EXAMPLES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "examples")
@@ -11,14 +12,33 @@ EXAMPLES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 class ExampleTests(unittest.TestCase):
     def test_the_examples_are_ready_to_pin_and_use_the_theme(self):
         names = sorted(os.listdir(EXAMPLES))
-        self.assertEqual(names, ["agenda", "night-poll", "shelf"])
+        self.assertEqual(names, ["agenda", "night-poll", "post", "shelf"])
         for name in names:
             folder = os.path.join(EXAMPLES, name)
             problems, notes = check(folder)
             self.assertEqual(problems, [], name)
             self.assertIn("theme:     the board's, linked by 1 of 1 page(s)", notes, name)
-            with open(os.path.join(folder, "www", "index.html"), encoding="utf-8") as handle:
-                self.assertIn('<link rel="stylesheet" href="/_host/theme.css">', handle.read(), name)
+            app = apps.load(name, folder, lambda line: None)
+            page = app.pages.get("index.html")
+            if page is None:
+                with open(os.path.join(folder, "www", "index.html"), encoding="utf-8") as handle:
+                    page = handle.read()
+            else:
+                page = page.body.decode("utf-8")
+            self.assertIn('<link rel="stylesheet" href="/_host/theme.css">', page, name)
+
+    def test_the_post_is_a_dated_markdown_page_that_uses_the_subset(self):
+        folder = os.path.join(EXAMPLES, "post")
+        app = apps.load("post", folder, lambda line: None)
+        self.assertIsNone(app.error)
+        self.assertTrue(app.manifest["listed"])
+        self.assertRegex(app.manifest["published"] or "", r"\A\d{4}-\d{2}-\d{2}\Z")
+        self.assertFalse(os.path.exists(os.path.join(folder, "www", "index.html")))
+        counts = app.pages["index.html"].counts
+        for kind in ("headings", "paragraphs", "links", "images", "lists", "blockquotes", "code blocks", "rules",
+                     "abbreviations"):
+            self.assertGreater(counts[kind], 0, kind)
+        self.assertEqual(app.pages["index.html"].findings, [])
 
     def test_no_example_keeps_a_palette_or_a_font_of_its_own(self):
         for folder, _, files in os.walk(EXAMPLES):
