@@ -26,8 +26,11 @@ the pin.
 A markdown page, www/x.md, is rendered when its folder is loaded and kept with
 the app as the complete page www/x.html would have been: the registry already
 loads a folder once per change, so a page is rendered once per change and not
-on every request. The .md file itself is never among the files served. Pages
-render one at a time across the board, so their memory does not add up.
+on every request. The one thing a reply adds is the link back at the top of the
+page, which depends on who is asking (backlink.py): it is put into the kept
+bytes at a place found when the page was rendered. The .md file itself is never
+among the files served. Pages render one at a time across the board, so their
+memory does not add up.
 """
 
 import datetime
@@ -96,18 +99,30 @@ class App:
 
 
 class Page:
-    """A markdown page as the board serves it, and what check says of it."""
+    """A markdown page as the board keeps it, without its link back, and what
+    check says of it."""
 
-    __slots__ = ("source", "body", "etag", "findings", "counts", "images", "fields")
+    __slots__ = ("source", "body", "digest", "slot", "findings", "counts", "images", "fields")
 
     def __init__(self, source, body, rendered):
         self.source = source
         self.body = body
-        self.etag = '"md-%s"' % hashlib.sha256(body).hexdigest()[:20]
+        self.digest = hashlib.sha256(body).hexdigest()[:20]
+        after = markdown.LINK_AFTER.encode("utf-8")
+        self.slot = body.index(after) + len(after)
         self.findings = rendered.findings
         self.counts = rendered.counts
         self.images = rendered.images
         self.fields = rendered.fields
+
+    def etag(self, link):
+        """The ETag of the page served with this link (bytes): another link is
+        another tag, so a copy made for one Referer is never confirmed to a
+        request with another."""
+        return '"md-%s-%s"' % (self.digest, hashlib.sha256(link).hexdigest()[:20])
+
+    def served(self, link):
+        return b"".join((self.body[:self.slot], link, self.body[self.slot:]))
 
 
 class _NotLoaded(Exception):
@@ -243,7 +258,8 @@ def _render_pages(manifest, sources, files, log, name):
             continue
         body = markdown.document(manifest["title"], manifest["published"], rendered.html).encode("utf-8")
         if len(body) > markdown.MAX_OUTPUT_BYTES:
-            # the limit on a page is on the page served, not only on the body the renderer made
+            # The limit is on the whole page kept, not only on the body the renderer made. The link each
+            # reply adds, about 10 KB at the very most, is not counted.
             unrendered.append((rel, f"rendered, with the page written around it, it would be larger than "
                                     f"{_size(markdown.MAX_OUTPUT_BYTES)}"))
             continue

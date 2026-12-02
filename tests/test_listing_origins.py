@@ -512,6 +512,10 @@ class AllowedTests(OriginCase):
         self.assertNotIn("access-control-allow-credentials", headers)
 
 
+# The index and a markdown page choose their link back by the Referer, and say so: test_back_link.
+VARIES_BY_REFERER = ("/", "/alpha/", "/alpha/index.html")
+
+
 class NowhereElseTests(OriginCase):
     host_options = {"config": {"public_url": BASE, "admins": [], "providers": PROVIDERS,
                                "listing_origins": [ALLOWED]}}
@@ -538,11 +542,14 @@ class NowhereElseTests(OriginCase):
                                          headers={"Access-Control-Request-Method": "GET",
                                                   "Access-Control-Request-Headers": "x-custom"},
                                          body=b"x" if method in ("POST", "PUT", "PATCH", "DELETE") else None)[1]
+                    if method in ("GET", "HEAD") and path in VARIES_BY_REFERER:
+                        self.assertEqual(headers.pop("vary", None), "Referer")
                     self.assertEqual(cross_origin_headers(headers), [])
 
     def test_a_pin_page_with_the_allowed_origin_is_not_readable_across_origins(self):
         status, headers, body = self.fetch("/alpha/", origin=ALLOWED)
         self.assertEqual(status, 200)
+        self.assertEqual(headers.pop("vary", None), "Referer")
         self.assertEqual(cross_origin_headers(headers), [])
 
     def test_the_methods_the_listing_refuses_are_refused_with_no_grant(self):

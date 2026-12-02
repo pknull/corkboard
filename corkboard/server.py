@@ -1,5 +1,8 @@
 """The HTTP side: routing, the index, static files, and the read gate.
 
+A rendered markdown page and the index carry a link back, chosen for each
+request from its Referer (backlink.py); no other reply depends on it.
+
 Every reply carries the security headers. Scripts and styles load only from
 this host, pages cannot be framed, and no cross-origin access is offered, except
 that /_host/pins.json may be read from the origins host.json names in
@@ -30,6 +33,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from . import backlink
 from . import db
 from . import gate
 from . import manifest as manifest_module
@@ -306,10 +310,11 @@ def message_page(title, message):
 LOCKS = {"public": "", "code": " <em>access code needed</em>", "people": " <em>sign-in needed</em>"}
 
 
-def index_page(apps, admin=False):
+def index_page(apps, admin=False, back=""):
+    heading = f"<header>\n{back}<h1>Corkboard</h1>\n</header>" if back else "<h1>Corkboard</h1>"
     people = '\n<p><a href="/_host/people">People: who can read which page</a></p>' if admin else ""
     if not apps:
-        return page("Corkboard", "<h1>Corkboard</h1>\n<p>Nothing is pinned here.</p>" + people)
+        return page("Corkboard", heading + "\n<p>Nothing is pinned here.</p>" + people)
     items = []
     for app in apps:
         published = app.manifest["published"]
@@ -317,7 +322,23 @@ def index_page(apps, admin=False):
         items.append(
             f'<li><a href="/{app.name}/">{html.escape(app.manifest["title"])}</a>{date}{LOCKS[app.manifest["read"]]}'
             f'<span>{html.escape(app.manifest["description"])}</span></li>')
-    return page("Corkboard", "<h1>Corkboard</h1>\n<ul class=\"pins\">\n" + "\n".join(items) + "\n</ul>" + people)
+    return page("Corkboard", heading + "\n<ul class=\"pins\">\n" + "\n".join(items) + "\n</ul>" + people)
+
+
+class _HeaderLines:
+    """The request's stream while its headers are read. The parser takes a CR on
+    its own for the end of a line, and records no defect when what follows reads
+    as a header, so that one is noted here."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.bare_cr = False
+
+    def readline(self, limit=-1):
+        line = self.stream.readline(limit)
+        if b"\r" in line.removesuffix(b"\r\n"):
+            self.bare_cr = True
+        return line
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -329,6 +350,15 @@ class Handler(BaseHTTPRequestHandler):
         self._person = None
         self._person_known = False
         super().setup()
+
+    def parse_request(self):
+        stream = self.rfile
+        self.rfile = lines = _HeaderLines(stream)
+        try:
+            return super().parse_request()
+        finally:
+            self.rfile = stream
+            self._bare_cr = lines.bare_cr
 
     def version_string(self):
         return "corkboard"
@@ -509,6 +539,11 @@ class Handler(BaseHTTPRequestHandler):
         site = self.headers.get("Sec-Fetch-Site")
         return site == "same-origin" if site is not None else self._from_this_site()
 
+    def _back(self, fallback):
+        """The link back for this request's page: see backlink.link."""
+        return backlink.link(self.headers, self.path, self.host.public_url, fallback,
+                             sound=not (self.headers.defects or self._bare_cr))
+
     def _query(self):
         """Single-valued query parameters of this request."""
         try:
@@ -548,8 +583,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/":
             self._only(method, "GET", "HEAD")
             me = self._me()
+            back, _ = self._back(fallback=False)  # the index has nowhere on the board to go back to
             raise Reply(200, index_page(self.host.registry.listed(),
-                                        admin=me is not None and self.host.is_admin(me)), HTML)
+                                        admin=me is not None and self.host.is_admin(me), back=back),
+                        HTML).vary("Referer")
         if path.startswith("/_host/"):
             self._host_route(method, path[len("/_host/"):])
             return
@@ -582,10 +619,13 @@ class Handler(BaseHTTPRequestHandler):
         page = app.pages.get(rest or "index.html")
         if page is not None:
             # Rendered from www/x.md when the folder was loaded, with the manifest it was loaded with.
-            tag = [("ETag", page.etag)]
-            if page.etag in kept:
-                raise Reply(304, b"", HTML, headers=tag, cache=cache, policy=policy)
-            raise Reply(200, page.body, HTML, headers=tag, cache=cache, policy=policy)
+            back, followed = self._back(fallback=True)
+            link = back.encode("utf-8")
+            if followed:
+                cache = "private"  # no shared cache keeps a page that says where one visitor came from
+            etag = page.etag(link)
+            status, body = (304, b"") if etag in kept else (200, page.served(link))
+            raise Reply(status, body, HTML, headers=[("ETag", etag)], cache=cache, policy=policy).vary("Referer")
         found = app.files.get(rest or "index.html")
         if found is None:
             raise Reply(404, NOT_FOUND, cache=cache)

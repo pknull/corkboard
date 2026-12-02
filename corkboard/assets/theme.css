@@ -203,6 +203,11 @@ button[type="submit"], input[type="submit"], .cb-primary {
 }
 button:disabled, input:disabled, select:disabled, textarea:disabled { opacity: 0.6; cursor: not-allowed; }
 
+/* The link back that the board writes at the top right of a rendered markdown
+   page and of its index. */
+
+.cb-back { margin: 0 0 var(--cb-space-3); font-size: var(--cb-size-sm); text-align: right; }
+
 /* A few names a pin may use. */
 
 .cb-muted { color: var(--cb-muted); }

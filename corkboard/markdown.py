@@ -171,12 +171,12 @@ DOCUMENT = """<!doctype html>
 </header>
 {body}</article>
 </main>
-<footer>
-<p><a href="/">Back to the board</a></p>
-</footer>
 </body>
 </html>
 """
+# The server writes the link back, chosen for each request, just after the first of these. The page's
+# title comes before it, escaped, so the first is the board's own.
+LINK_AFTER = "<header>\n"
 
 
 class Unrenderable(ValueError):
@@ -237,8 +237,9 @@ def _quote(text, limit=40):
 
 
 def document(title, published, body):
-    """The complete page: the pin's title, its date when it has one, the body,
-    and a link back to the board. It links the board's theme and nothing else."""
+    """The complete page, but for the link back that each reply adds after
+    LINK_AFTER: the pin's title, its date when it has one, and the body. It
+    links the board's theme and nothing else."""
     date = (f'\n<p class="cb-muted"><time datetime="{_attribute(published)}">{escape(published)}</time></p>'
             if published else "")
     return DOCUMENT.format(title=escape(title), date=date, body=body)

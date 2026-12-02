@@ -38,7 +38,7 @@ class LoadTests(TempDirCase):
         self.assertIn('<time datetime="2026-08-09">2026-08-09</time>', page)
         self.assertIn('<link rel="stylesheet" href="/_host/theme.css">', page)
         self.assertIn("<p>The <em>first</em> post, with a <a href=\"notes/more.html\">link</a>.</p>", page)
-        self.assertIn('<a href="/">Back to the board</a>', page)
+        self.assertNotIn("Back to the board", page)  # each reply adds the link back: test_back_link
 
     def test_a_page_in_a_folder_is_served_at_its_html_address(self):
         write_app(self.apps, "post", POST, {"index.html": "<h1>hi</h1>", "notes/more.md": "More."})

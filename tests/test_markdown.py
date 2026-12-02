@@ -482,7 +482,7 @@ class SafetyTests(unittest.TestCase):
         self.assertIn("<title>A &lt;title&gt; &amp; more</title>", page)
         self.assertIn("<h1>A &lt;title&gt; &amp; more</h1>", page)
         self.assertIn('<time datetime="2026-08-09">2026-08-09</time>', page)
-        self.assertIn('<a href="/">', page)
+        self.assertNotIn("<a ", page)  # the link back is added to each reply, not kept in the page
         self.assertEqual(re.findall(r"<link [^>]*>", page), ['<link rel="stylesheet" href="/_host/theme.css">'])
         self.assertNotIn("<script", page)
         self.assertNotIn("<style", page)
