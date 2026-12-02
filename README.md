@@ -98,10 +98,17 @@ empty segment or a trailing slash; any other address shows as text and is
 refused.
 
 Frontmatter has at most 12 fields; a key is lowercase letters, digits, `-` and
-`_`, at most 32 characters; a value is one line of at most 200 characters, with
-no list or mapping (several tags are one comma-separated value). `title`,
-`description` and `published` stay in `app.json`, and `check` says so if one is
-used. `check` prints a page's fields.
+`_`, at most 32 characters. A value is one line of text (at most 200
+characters), or a list of at most 32 items of at most 64 characters, written
+`tags: [essay, ai]` or as the key with nothing after its colon and `  - item`
+lines under it. An unquoted `true` or `false` is a boolean and an unquoted
+number such as `5` or `5.5` (no exponent, at most 15 digits) is a number; a
+quoted value is text, and so is anything else, including `null`, `yes`, `007`
+and dates. Nested lists and mappings are refused. `title`, `description` and
+`published` stay in `app.json`, and `check` says so if one is used. `check`
+prints a page's fields as the listing will carry them. A listed pin's
+frontmatter is public in the listing, even when the page is behind a code, so
+put nothing private in it.
 
 `put` runs `check`. A folder placed some other way is not checked: each of
 those constructs, and a frontmatter block the board does not read, is then
@@ -124,12 +131,13 @@ rendered. The full list, and what each refusal looks like, is in
 `application/json; charset=utf-8`, the index's cache rule. It holds exactly
 the pins the index lists, in its order, as `{"pins": [{"name", "url", "title",
 "description", "published", "access", "fields"}]}`. `fields` is the
-frontmatter of a pin's front page, `www/index.md`, and is given only for a pin
-anyone may read; a listed pin behind a code or a people list has `{}`, and an
-unlisted pin is not there at all. It is built when pins are loaded, not per
-request, and sends no cross-origin header: it is for pages on the board's own
-address and for a script that fetches it. One entry is at most 11.6 KB. The
-shape, the rules and the size are in
+frontmatter of a pin's front page, `www/index.md`, with its JSON types, a list
+as an array, for every pin the listing holds, whoever may read the pin (a
+listed pin behind a code gives its fields too); an unlisted pin is not there at
+all. It is built when pins are loaded, not per request, and sends no
+cross-origin header: it is for pages on the board's own address and for a
+script that fetches it. One entry is at most 99.1 KiB, and a typical one a few
+hundred bytes. The shape, the rules and the size are in
 [Writing a pin](docs/writing-a-pin.md#the-listing-of-pins).
 
 ## Run it

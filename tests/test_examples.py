@@ -41,18 +41,21 @@ class ExampleTests(unittest.TestCase):
             self.assertGreater(counts[kind], 0, kind)
         self.assertEqual(app.pages["index.html"].findings, [])
 
-    def test_the_post_carries_two_fields_that_are_not_on_its_page(self):
+    def test_the_post_carries_a_text_a_number_and_a_list_that_are_not_on_its_page(self):
         app = apps.load("post", os.path.join(EXAMPLES, "post"), lambda line: None)
-        self.assertEqual(app.facts, {"kind": "example", "tags": "markdown, frontmatter"})
+        expected = {"kind": "example", "minutes": 3, "tags": ("markdown", "frontmatter")}
+        self.assertEqual(app.facts, expected)
         page = app.pages["index.html"]
-        self.assertEqual(list(page.fields), [("kind", "example"), ("tags", "markdown, frontmatter")])
+        self.assertEqual(list(page.fields), list(expected.items()))
+        self.assertIs(type(page.fields[1][1]), int)
         self.assertNotIn(b"kind:", page.body)
-        self.assertNotIn(b"markdown, frontmatter", page.body)
+        self.assertNotIn(b"minutes", page.body)
+        self.assertNotIn(b"frontmatter</li>", page.body)
 
     def test_the_post_is_in_the_listing_with_its_fields(self):
         listing = json.loads(apps.Registry(EXAMPLES, check_interval=0).listing("https://board.example"))
         post = [pin for pin in listing["pins"] if pin["name"] == "post"][0]
-        self.assertEqual(post["fields"], {"kind": "example", "tags": "markdown, frontmatter"})
+        self.assertEqual(post["fields"], {"kind": "example", "minutes": 3, "tags": ["markdown", "frontmatter"]})
         self.assertEqual(post["url"], "https://board.example/post/")
 
     def test_no_example_keeps_a_palette_or_a_font_of_its_own(self):

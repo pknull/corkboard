@@ -341,13 +341,19 @@ holding a `.md` file.
 ### Frontmatter
 
 A markdown page may open with a block of facts about itself, which the board
-reads and does not show. The page's first line is `---`, then one `key: value`
-per line, then a line that is only `---`:
+reads and does not show. The page's first line is `---`, then one field per
+line, then a line that is only `---`:
 
 ```
 ---
 kind: essay
-tags: ai, writing, essay
+gptzero: 91% collab
+rating: 5
+draft: false
+tags:
+  - essay
+  - ai
+  - tabletop
 ---
 
 ## The page starts here
@@ -356,7 +362,14 @@ tags: ai, writing, essay
 The fields are kept with the page. They are not on the rendered page, which is
 exactly what it would be without the block. They are in the board's
 [listing](#the-listing-of-pins), for a page of your own to build an index
-from, when the pin is listed and anyone may read it.
+from, when the pin is listed.
+
+**A listed pin's frontmatter is public.** Every pin the index lists gives the
+fields of its front page in `/_host/pins.json`, which anyone can read with no
+code and no sign-in, even when the page itself is behind a code or a list of
+people. Frontmatter holds tags and the like, not content, so an author must not
+put anything private in it. A pin that is not listed never appears in the
+listing, and nothing of its frontmatter with it.
 
 The format is small on purpose, because the board has no YAML reader:
 
@@ -365,24 +378,105 @@ The format is small on purpose, because the board has no YAML reader:
   with a rule writes a blank line or `***` first.
 - A key is lowercase letters, digits, `-` and `_`, starts with a letter, is at
   most 32 characters, and is written once. The colon comes right after it.
-- A value is the rest of the line, trimmed. One pair of matching quotes around
-  it, single or double, is removed, and the text inside is trimmed again. It
-  is at most 200 characters, is not empty, and is one line of plain text: no
-  control characters, and it does not start with `[` or `{`, because a list or
-  a mapping is not a field. Write several tags as one comma-separated value.
-- At most 12 fields. Blank lines inside the block are ignored.
+- A value is one line of text, a number, `true` or `false`, or a list of
+  those. All are described below.
+- At most 12 fields; a list is one field. Blank lines inside the block are
+  ignored.
 - `title`, `description` and `published` are not fields: they belong in
   `app.json`, and a block that uses one is refused.
 
-A value is text, never markup. A value such as `<script>` is kept as those
-characters and shown nowhere; whatever reads the listing must treat it as text
-too (`textContent`, not `innerHTML`).
+**Text.** The rest of the line, trimmed. One pair of matching quotes around it,
+single or double, is removed, and the text inside is trimmed again. It is at
+most 200 characters, is not empty, and is one line of plain text: no control
+characters, and it does not start with `{`, because a mapping is not a field.
+A colon inside it is part of it.
+
+**A list.** A field may hold several entries, written in either of the usual
+forms.
+
+Inline, in brackets on the key's line:
+
+```
+tags: [essay, ai, tabletop]
+```
+
+As a block, the key with nothing after its colon, then one line for each
+item: two or more spaces of indentation, `- `, and the item. This is the form
+Obsidian writes:
+
+```
+tags:
+  - essay
+  - ai
+  - tabletop
+```
+
+- In the listing a list is a JSON array, its items in the order written. An
+  item loses surrounding whitespace, and one pair of matching quotes if it has
+  them (and whitespace inside them). It is not empty and is at most 64
+  characters. A list has at least one item and at most 32; `[]` is refused.
+- **Quoting is how an item holds a comma or a bracket, and it is only that.**
+  An item that starts with `'` or `"` runs to the next quote of the same
+  kind, and the text between is the item, whatever it holds. There are no
+  escapes: a backslash is an ordinary character, and an item that holds one
+  kind of quote is written in the other (`"it's"`, `'say "hi"'`); one that
+  holds both cannot be written. After the closing quote an inline item is
+  followed by `,` or `]` and a block item by nothing. A quote that is not the
+  first character of an item is an ordinary character.
+- In the inline form a comma ends an item and `]` ends the list, so an item
+  that holds `,`, `[` or `]` is quoted: `["a, b", "[c]"]`. In the block form
+  an item may hold them unquoted, and only has to be quoted if it starts with
+  one of the things below.
+- Lists in lists, mappings and multi-line items are not read, and `check`
+  names the line. An unquoted item that starts with `[`, `{` or `- `, one that
+  contains `: ` or ends with `:` (it looks like `key: value`), a block item
+  indented differently from the first, a line under the key that does not
+  start with `- `, an inline list that does not close on its line, and text
+  after the closing `]` are all refused. Quote an item to make it text:
+  `- "Chapter 1: Start"`.
+- An indented `- item` line is an item only under a key with nothing after its
+  colon. Under another key, or after a field, it is refused: one key does not
+  mix the inline and block forms, and a block list is indented with spaces, not
+  a tab. The list ends at the next line that is not indented, or at the closing
+  `---`.
+
+**Numbers and booleans.** A value has a real JSON type, and the rule is the
+author's: an unquoted number or boolean is one; to mean text, quote it.
+
+- `true` and `false`, in lowercase and unquoted, are JSON booleans. `True`,
+  `TRUE` and `Yes` are text.
+- An unquoted value written like a JSON number without an exponent is a JSON
+  number: an optional `-`, then `0` or a nonzero digit followed by digits, then
+  optionally `.` and one or more digits, with at most 15 significant digits
+  (leading zeros do not count). With no `.` it is an integer, otherwise a
+  float. `rating: 5` is `5`, `rating: 5.0` is `5.0`, and `rating: -0` is `0`.
+- A value that only looks numeric stays text, exactly as written: `007`, `+5`,
+  `1e5`, `0x1F`, `.5`, `5.`, `1_000`, `1,000`, `NaN`, `Infinity`, and any
+  number of 16 or more significant digits.
+- A value in single or double quotes is always text: `rating: "5"` is `"5"`,
+  and `draft: "true"` is `"true"`.
+- **Nothing else is converted.** `null`, `~`, `yes`, `no`, `on`, `off` and
+  dates such as `2026-12-02` are text, whereas full YAML reads some of them as
+  null, booleans or dates. Frontmatter here is not YAML: a page's fields are
+  read by the rules on this page and no others.
+- The same rules apply to each item of a list: `[1, "2", true, three]` is
+  `[1, "2", true, "three"]`.
+- The listing writes a float the way Python's JSON encoder does, so
+  `0.00001` is carried as `1e-05`: the same number. `check` prints it that
+  way.
+
+A value is text or data, never markup. A value such as `<script>` is kept as
+those characters and shown nowhere; whatever reads the listing must treat it
+as text too (`textContent`, not `innerHTML`).
 
 `check` refuses a block that is not what the board reads, and names each line:
-a bad or repeated key, an empty or too long value, a list or mapping, a
-thirteenth field, a key that belongs in `app.json` (the message says so), or a
-block with no closing `---`. `check` prints the fields of a page it accepts:
-`field: www/index.md: kind = essay`. Every markdown page is read this way, but
+a bad or repeated key, an empty or too long value, a mapping, an empty list,
+a list of more than 32 items, an item that is empty or over 64 characters, a
+nested list, a thirteenth field, a key that belongs in `app.json` (the message
+says so), or a block with no closing `---`. `check` prints the fields of a page
+it accepts as the listing will carry them, text in quotes:
+`field: www/index.md: rating = 5`, `kind = "essay"`,
+`tags = ["essay", "ai", "tabletop"]`. Every markdown page is read this way, but
 only the front page's, `www/index.md`, goes in the listing.
 
 ### What is rendered
@@ -507,21 +601,25 @@ is not checked, and the board serves what it made of each page:
 ```
 published: 2026-12-01
 page:      www/index.md, served as index.html: 3 headings, 7 paragraphs, 2 links, 1 image, ...
-field:     www/index.md: kind = essay
+field:     www/index.md: kind = "essay"
+field:     www/index.md: rating = 5
+field:     www/index.md: tags = ["essay", "ai", "tabletop"]
 listing:   the fields of www/index.md are in /_host/pins.json
 ```
 
 The `listing:` line says where a pin's fields go: `not listed, so nothing of
-this pin is in /_host/pins.json`, `listed, but read is code` (or `people`)
-`: its fields are left out`, or `listed, but only the fields of www/index.md
-are in /_host/pins.json` when only another page has fields. It is not printed
-for a pin with no fields. A block that is not what the board reads is a
-problem:
+this pin is in /_host/pins.json`, `the fields of www/index.md are in
+/_host/pins.json, which anyone can read, though read is code: put nothing
+private in them` (or `people`) for a listed pin that is not public, or `listed,
+but only the fields of www/index.md are in /_host/pins.json` when only another
+page has fields. It is not printed for a pin with no fields. A block that is
+not what the board reads is a problem:
 
 ```
 PROBLEM: www/index.md: the frontmatter block is not what the board reads
   line 3: the key 'Gptzero' is not allowed: a key is lowercase letters, ...
-  line 5: the value of kind is empty
+  line 5: the value of kind is empty: write text after the colon, ...
+  line 9: an item that looks like a mapping (key: value) is not held: ...
 not ready to pin
 ```
 
@@ -553,7 +651,7 @@ GET /_host/pins.json
    "description": "A page written in markdown, with a publish date: the board renders it",
    "published": "2026-12-01",
    "access": "public",
-   "fields": {"kind": "example", "tags": "markdown, frontmatter"}}
+   "fields": {"kind": "example", "minutes": 3, "tags": ["markdown", "frontmatter"]}}
 ]}
 ```
 
@@ -568,29 +666,33 @@ GET /_host/pins.json
   public address configured gives the path, `/post/`, instead. `published` is
   the date or `null`. `access` is `public`, `code` or `people`, which is what
   the index's badge says.
-- `fields` is the frontmatter of the pin's front page, `www/index.md`, keys and
-  values as written, in the order written. It is given only for a pin anyone
-  may read. For a listed pin behind a code or a people list it is `{}`, because
-  frontmatter is page content and the index shows only the title and
-  description of such a pin. A pin with no markdown front page, a sandboxed
-  pin, and a pin whose front page has frontmatter that is not what the board
-  reads, also give `{}`.
-- Every value is text. Titles and descriptions come from `app.json` and fields
-  from frontmatter, and neither is checked for markup, so a page that builds
-  HTML from the listing must set text, not HTML.
+- `fields` is the frontmatter of the pin's front page, `www/index.md`, keys as
+  written, in the order written. **It is given for every pin the listing
+  holds, whoever may read the pin**: a listed pin behind a code or a people
+  list gives its fields exactly as a public one does, so do not put anything
+  private in them. A pin with no markdown front page, a sandboxed pin, and a
+  pin whose front page has frontmatter that is not what the board reads give
+  `{}`.
+- A value is a JSON string, number, boolean or, for a list, an array of those,
+  by the [rules above](#frontmatter): `rating: 5` is the number `5`,
+  `rating: "5"` the string `"5"`, `draft: true` the boolean `true`, and
+  `tags: [a, b]` the array `["a", "b"]`. NaN and Infinity never appear.
+- Titles, descriptions and fields are not checked for markup, so a page that
+  builds HTML from the listing must set text, not HTML.
 - No cross-origin header is sent. The listing is for pages on the board's own
   address and for a script that fetches it; another site's page cannot read it
   from a browser.
 
 The document is built when pins are loaded or reloaded and kept until a listed
 pin is loaded again, added, removed or changed; a request builds nothing. Its
-size is bounded by the limits on a pin. One entry is at most 11.6 KB, reached
-by a pin with an 80-character title, a 200-character description, twelve fields
-of 200 characters each, every character four bytes of UTF-8, and a 265-character
-public address. A typical entry is a few hundred bytes. The board does not
-limit how many pins it holds, any more than the index does, so the document is
-at most that times the number of listed pins: a hundred of the largest would be
-about 1.2 MB.
+size is bounded by the limits on a pin. One entry is at most 99.1 KiB (101,465
+bytes), reached by a pin with an 80-character title, a 200-character
+description, twelve fields that are each a list of 32 items of 64 characters,
+every character four bytes of UTF-8, and a 265-character public address. Twelve
+fields of 200-character text are under 16 KB. A typical entry is a few hundred
+bytes. The board does not limit how many pins it holds, any more than the index
+does, so the document is at most that times the number of listed pins: a
+hundred of the largest would be about 10 MB.
 
 ## The client script
 
