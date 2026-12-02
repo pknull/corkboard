@@ -744,23 +744,40 @@ listing says so for the sites the board's owner names, and for no one else. In
 `listing_origins` is optional. **Absent or empty, the board sends no
 cross-origin header at all**, which is how it behaved before. Otherwise:
 
-- Each entry is an exact origin: `https`, or `http` only for `localhost`,
-  `127.0.0.1` and `[::1]`, then a host and an optional port, and nothing more.
-  No path (a single trailing slash is refused too, so there is one spelling), no
-  user name or password, query or fragment, no wildcard of any kind, no `null`,
-  and not a port the scheme leaves out (`:443` for `https`, `:80` for `http`),
-  which a browser never sends. Scheme and host are written in lower case. At
-  most 8 entries, each at most 255 characters, no repeats. A bad entry stops the
-  board starting, with a message that names `listing_origins` and the entry's
-  number and does not repeat what it held. The start-up line in the log names
-  the origins when there are any.
+- Each entry is an exact origin, written the way a browser writes the `Origin`
+  header it sends, because that is what the board compares it with. Nothing is
+  corrected for you: an entry a browser would spell differently is refused, and
+  the board does not start. The scheme is `https`, or `http` only for
+  `localhost`, `127.0.0.1` and `[::1]`. The host is either
+  - a DNS name: lower-case letters, digits and hyphens in dot-separated labels,
+    no empty label, no label starting or ending with a hyphen, no trailing dot,
+    a last label that is not all digits, at most 253 characters; or
+  - exactly one of `localhost`, `127.0.0.1` and `[::1]`.
+
+  So `127.1`, `999.1.1.1`, the decimal, octal and hex spellings of an IPv4
+  address, every other IP address, and any upper case (`Example.org`,
+  `HTTPS://example.org`) are refused: a browser would send a different origin
+  and the entry would never match. **A name with letters outside `a`-`z` must be
+  given in its punycode form**, `https://xn--bcher-kva.example` and not
+  `https://bücher.example`; a punycode label is accepted as written. After the
+  host comes an optional port, 1 to 65535 with no leading zero, and not the one
+  the scheme leaves out (`:443` for `https`, `:80` for `http`), which a browser
+  never sends. Nothing else: no path (a single trailing slash is refused too, so
+  there is one spelling), no user name or password, query or fragment, no
+  wildcard of any kind, no `null`. At most 8 entries, each at most 255
+  characters, no repeats. A bad entry stops the board starting, with a message
+  that names `listing_origins` and the entry's number and does not repeat what
+  it held. The start-up line in the log names the origins when there are any.
 - **On a `GET` or `HEAD` of `/_host/pins.json`, and nowhere else:** when the
   request carries exactly one `Origin` header and it is equal, byte for byte, to
   a configured origin, the reply adds `Access-Control-Allow-Origin: <that
   origin>`. Nothing is folded or trimmed: a different case, a trailing dot or
   slash, another port or scheme, an origin that merely starts or ends like an
   allowed one (`https://example.org.evil.test`, `https://evilexample.org`),
-  `null`, a list of origins or two `Origin` headers get no such header.
+  `null`, a list of origins or two `Origin` headers get no such header. Nor does
+  a request the board's header parser found malformed (a header line without a
+  colon, say, which can hide a second `Origin` after it): it is answered, but
+  with no `Access-Control-Allow-Origin`.
 - Whether the origin matches or not, the reply to a request for the listing
   carries `Vary: Origin` while `listing_origins` is non-empty, so a cache never
   hands one origin's answer to another.
@@ -772,13 +789,25 @@ cross-origin header at all**, which is how it behaved before. Otherwise:
 - The document, its cache headers (`no-store`) and its content type are the same
   for every visitor and every origin.
 
-**There is no preflight.** `OPTIONS` stays refused (`405`), here as everywhere.
-The listing is read with a plain `GET`, which a browser sends without asking
-first, so it needs none. The consequence is that **the calling page must not add
-a request header of its own** (`Authorization`, `Content-Type: application/json`,
-a custom `X-...`, and so on) or ask for credentials: the browser would then send
-a preflight, the board would refuse it, and the read would fail. Write exactly
-this:
+**There is no preflight, and a plain `GET` needs none.** `OPTIONS` stays
+refused (`405`), here as everywhere. A browser sends a preflight `OPTIONS` first
+only when the request is not a simple one, and a plain `GET` is simple. What
+decides it:
+
+- **A plain `GET`, with only headers a browser sends without asking, needs no
+  preflight.** That includes `Accept` (so `fetch(url, { headers: { Accept:
+  "application/json" } })` is still a simple request) and the headers the
+  browser adds itself.
+- **A request header outside that set triggers a preflight, which the board
+  refuses, and the read fails.** `Authorization`, `Content-Type:
+  application/json` and a custom `X-...` are such headers.
+- **A request made with credentials (`credentials: "include"`) is sent, with no
+  preflight, but the page cannot read the response**, because the board never
+  sends `Access-Control-Allow-Credentials` and the browser then withholds a
+  credentialed response. The listing asks for no cookie anyway.
+
+So fetch with a plain `GET`, no custom request headers and no credentials. Write
+exactly this:
 
 ```js
 const reply = await fetch("https://board.example/_host/pins.json");
