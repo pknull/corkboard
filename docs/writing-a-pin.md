@@ -705,9 +705,10 @@ GET /_host/pins.json
   `tags: [a, b]` the array `["a", "b"]`. NaN and Infinity never appear.
 - Titles, descriptions and fields are not checked for markup, so a page that
   builds HTML from the listing must set text, not HTML.
-- No cross-origin header is sent. The listing is for pages on the board's own
-  address and for a script that fetches it; another site's page cannot read it
-  from a browser.
+- It is for pages on the board's own address and for a script that fetches it.
+  By default it sends no cross-origin header, so a page on another site cannot
+  read it from a browser; the owner can allow named sites to
+  ([below](#reading-it-from-another-site)).
 
 The document is serialised from the pins as they are loaded, and kept while the
 same pins are listed in the same order at the same public address. The first
@@ -729,6 +730,78 @@ get there. A typical entry is a few hundred bytes. The board does not limit how
 many pins it holds, any more than the index does, so the document grows with
 the number of listed pins: a hundred of the largest would be a little over
 1 MB.
+
+### Reading it from another site
+
+A browser lets a page read another address only if that address says so. The
+listing says so for the sites the board's owner names, and for no one else. In
+`host.json`:
+
+```json
+{"public_url": "https://board.example", "listing_origins": ["https://example.org"]}
+```
+
+`listing_origins` is optional. **Absent or empty, the board sends no
+cross-origin header at all**, which is how it behaved before. Otherwise:
+
+- Each entry is an exact origin: `https`, or `http` only for `localhost`,
+  `127.0.0.1` and `[::1]`, then a host and an optional port, and nothing more.
+  No path (a single trailing slash is refused too, so there is one spelling), no
+  user name or password, query or fragment, no wildcard of any kind, no `null`,
+  and not a port the scheme leaves out (`:443` for `https`, `:80` for `http`),
+  which a browser never sends. Scheme and host are written in lower case. At
+  most 8 entries, each at most 255 characters, no repeats. A bad entry stops the
+  board starting, with a message that names `listing_origins` and the entry's
+  number and does not repeat what it held. The start-up line in the log names
+  the origins when there are any.
+- **On a `GET` or `HEAD` of `/_host/pins.json`, and nowhere else:** when the
+  request carries exactly one `Origin` header and it is equal, byte for byte, to
+  a configured origin, the reply adds `Access-Control-Allow-Origin: <that
+  origin>`. Nothing is folded or trimmed: a different case, a trailing dot or
+  slash, another port or scheme, an origin that merely starts or ends like an
+  allowed one (`https://example.org.evil.test`, `https://evilexample.org`),
+  `null`, a list of origins or two `Origin` headers get no such header.
+- Whether the origin matches or not, the reply to a request for the listing
+  carries `Vary: Origin` while `listing_origins` is non-empty, so a cache never
+  hands one origin's answer to another.
+- The board never sends `Access-Control-Allow-Origin: *`, never
+  `Access-Control-Allow-Credentials`, and never an origin that is not in the
+  list. The index page, a pin, sign-in, the data API, an error, a refused
+  method, a `404` or `405` under `/_host/`: none of them gains a cross-origin
+  header or a `Vary`.
+- The document, its cache headers (`no-store`) and its content type are the same
+  for every visitor and every origin.
+
+**There is no preflight.** `OPTIONS` stays refused (`405`), here as everywhere.
+The listing is read with a plain `GET`, which a browser sends without asking
+first, so it needs none. The consequence is that **the calling page must not add
+a request header of its own** (`Authorization`, `Content-Type: application/json`,
+a custom `X-...`, and so on) or ask for credentials: the browser would then send
+a preflight, the board would refuse it, and the read would fail. Write exactly
+this:
+
+```js
+const reply = await fetch("https://board.example/_host/pins.json");
+const { pins } = await reply.json();
+```
+
+Three things are the reading site's to deal with:
+
+- **Its own content policy must allow connecting to the board.** A site that
+  sends a `Content-Security-Policy` with `connect-src` (or `default-src`) must
+  list the board's address there, or the browser blocks the request before it is
+  sent.
+- **A visitor the board refuses gets no listing.** The board may be restricted
+  by country, or otherwise, at a proxy in front of it, and it can be down. The
+  browser then reports a network error to the script, and the reading page must
+  have its own fallback: a short note, or a list kept on the page itself.
+- **Only the listing is opened.** A pin, a pin's API and the sign-in pages stay
+  unreadable from another origin. The listing is what any visitor can fetch with
+  a plain request, including the fields of a listed pin behind a code, so naming
+  an origin teaches its scripts nothing a visitor could not learn; it lets that
+  origin's page show it. Name only sites you trust to show it.
+
+The board reads `host.json` when it starts: restart it after changing the list.
 
 ## The client script
 

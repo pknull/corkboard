@@ -144,11 +144,16 @@ frontmatter of a pin's front page, `www/index.md`, with its JSON types, a list
 as an array, for every pin the listing holds, whoever may read the pin (a
 listed pin behind a code gives its fields too); an unlisted pin is not there at
 all. It is serialised again when the listed pins change and otherwise served
-from the bytes kept, and sends no cross-origin header: it is for pages on the
-board's own address and for a script that fetches it. `url` is absolute when
-the host has a `public_url`, and a path such as `/post/` when it has none. One
-entry stays under 12 KiB, and a typical one is a few hundred bytes. The shape, the rules and the size are in
-[Writing a pin](docs/writing-a-pin.md#the-listing-of-pins).
+from the bytes kept. It is for pages on the board's own address and for a
+script that fetches it, and by default it sends no cross-origin header, so
+another site's page cannot read it from a browser; `listing_origins` in
+`host.json` (see [Sign-in](#sign-in)) names the sites that may. `url` is
+absolute when the host has a `public_url`, and a path such as `/post/` when it
+has none. One entry stays under 12 KiB, and a typical one is a few hundred
+bytes. The shape, the rules and the size are in
+[Writing a pin](docs/writing-a-pin.md#the-listing-of-pins), and how another
+site reads it in
+[Reading it from another site](docs/writing-a-pin.md#reading-it-from-another-site).
 
 ## Run it
 
@@ -237,6 +242,7 @@ python3 -m corkboard --apps DIR --data DIR --config host.json --secrets DIR
 | `public_url` | The address visitors use, `https://host[:port]` and nothing more: no path, user name or password, query or fragment, and at most 255 characters, or the board does not start. It is also the base of each pin's `url` in `/_host/pins.json`. The provider sends people back to `<public_url>/_host/callback/<provider>`; register exactly that with the provider. |
 | `providers` | One entry per provider. For `google`, `discord` and `github`, `{"client_id": "..."}`. Any other provider gives all of `label`, `client_id`, `authorize_url`, `token_url`, `userinfo_url`, `scope`, `id_field`, `name_fields`. `scope` may be empty when a provider needs no additional permissions. |
 | `admins` | People who may edit or remove any entry, read every pin, and keep each pin's list of people, as `"provider:id"`. |
+| `listing_origins` | Optional. Sites whose pages may read `/_host/pins.json` from a visitor's browser, as a list of at most 8 exact origins such as `["https://example.org"]`, each `https://host[:port]` (`http` only for `localhost`, `127.0.0.1` and `[::1]`) of at most 255 characters, with no path or trailing slash, user name, query, fragment, wildcard or `null`, and no repeats; a bad entry stops the board starting. Absent or empty, no cross-origin header is sent at all. When a `GET` or `HEAD` of the listing carries exactly one `Origin` equal to an entry, byte for byte, the reply adds `Access-Control-Allow-Origin` with it; the reply always carries `Vary: Origin` while the list is non-empty; no other address gains a header. There is no preflight: the reading page must use a plain `fetch` with no headers of its own and its own content policy must allow the board. See [Reading it from another site](docs/writing-a-pin.md#reading-it-from-another-site). |
 
 Each provider's client secret is a file, `<secrets>/providers/<name>`, and is
 never in a repository. Without `--config` nobody can sign in, so nothing can be
