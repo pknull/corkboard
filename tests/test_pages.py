@@ -336,13 +336,6 @@ class CheckTests(TempDirCase):
         self.assertIn("  line 8: an address that is not allowed", err)
         self.assertIn("not ready to pin", err)
 
-    def test_frontmatter_is_refused_and_says_where_the_facts_belong(self):
-        folder = write_app(self.apps, "post", POST, {"index.md": "---\ntitle: Legacy\n---\n\nBody.\n"})
-        code, _, err = self.run_check(folder)
-        self.assertEqual(code, 1)
-        self.assertIn("line 1: the page starts with a frontmatter block", err)
-        self.assertIn("app.json", err)
-
     def test_an_image_the_pin_does_not_hold_is_a_problem(self):
         folder = write_app(self.apps, "post", POST, {"notes/index.md": "![a](a.png)\n\n![b](b.png)",
                                                      "index.html": "x", "notes/b.png": b"PNG"})

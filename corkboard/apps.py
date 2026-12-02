@@ -79,7 +79,7 @@ class App:
 class Page:
     """A markdown page as the board serves it, and what check says of it."""
 
-    __slots__ = ("source", "body", "etag", "findings", "counts", "images")
+    __slots__ = ("source", "body", "etag", "findings", "counts", "images", "fields", "front")
 
     def __init__(self, source, body, rendered):
         self.source = source
@@ -88,6 +88,8 @@ class Page:
         self.findings = rendered.findings
         self.counts = rendered.counts
         self.images = rendered.images
+        self.fields = rendered.fields
+        self.front = rendered.front
 
 
 class _NotLoaded(Exception):

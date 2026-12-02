@@ -223,9 +223,13 @@ def check_pages(app):
     the author meant is better fixed than published."""
     problems = [f"www/{rel} is not rendered: {why}" for rel, why in app.unrendered]
     for page in sorted(app.pages.values(), key=lambda page: page.source):
-        if page.findings:
+        if page.front:
+            problems.append(f"www/{page.source}: the frontmatter block is not what the board reads")
+            problems += [f"  line {line}: {message}" for line, message in page.front]
+        rest = [finding for finding in page.findings if finding not in page.front]
+        if rest:
             problems.append(f"www/{page.source}: these parts will not render as markdown")
-            problems += [f"  line {line}: {message}" for line, message in page.findings]
+            problems += [f"  line {line}: {message}" for line, message in rest]
         missing = [(line, path) for line, path in page.images if path not in app.files]
         if missing:
             problems.append(f"www/{page.source}: these images name files the pin does not serve")
@@ -317,6 +321,8 @@ def check(folder, data_dir=None, name=None):
     ]
     summary += [f"page:      www/{page.source}, served as {served}: {_rendered(page.counts)}"
                 for served, page in sorted(app.pages.items())]
+    summary += [f"field:     www/{page.source}: {key} = {value}"
+                for _, page in sorted(app.pages.items()) for key, value in page.fields]
     for collection, details in spec["collections"].items():
         rules = [f"max {details['max']}"]
         if details["one_per_user"]:

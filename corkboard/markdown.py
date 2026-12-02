@@ -20,7 +20,16 @@ What it does not render, each shown as the text written and reported: raw HTML
 (never passed through), tables, footnotes, reference-style links, attribute
 lists, definition lists, autolinks, setext (underlined) headings, indented code
 blocks, character references such as &amp;, a list nested deeper than two
-levels or a blockquote deeper than three, and a frontmatter block.
+levels or a blockquote deeper than three.
+
+Frontmatter: a page whose first line is --- may open with a block of
+key: value lines, closed by a line of ---. The board reads the block and does
+not show it: the fields are kept with the page (Rendered.fields), at most
+MAX_FIELDS of them, each value one line of at most MAX_FIELD_VALUE characters.
+A block that is not what the board reads (a bad key, a repeated key, an empty
+or too long value, a key that belongs in app.json, too many fields, no closing
+line) gives no fields, is reported line by line, and stays on the page as
+written, like any other construct that is not rendered.
 
 Addresses: a link may go to http:, https: or mailto:, or to a relative address
 that stays inside the pin or names a path on the site (/...). An image may use
@@ -63,6 +72,9 @@ MAX_ABBREVIATIONS = 100
 MAX_ABBREVIATION = 64
 MAX_ABBREVIATION_TITLE = 200
 MAX_FINDINGS = 100
+MAX_FIELDS = 12  # frontmatter fields on a page
+MAX_FIELD_VALUE = 200  # characters in one field's value
+MANIFEST_KEYS = ("title", "description", "published")  # facts that belong in app.json, not in frontmatter
 MAX_LINK_PARENS = 32
 MAX_TAG = 1000
 WORK_PER_CHARACTER = 16
@@ -77,9 +89,8 @@ PUNCTUATION = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 # took; a plain greedy one is used only where what follows cannot match what it
 # could give back, so a failure costs a step for each character, once.
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")  # one character class
-# A key is bare or quoted; [\w-]* and [ \t]* share no character, so a failure at the colon gives
-# back at most the run once. Possessive in the quoted forms.
-FRONT_KEY = re.compile(r"(?:[A-Za-z_][\w-]*+|\"[^\"\n]*+\"|'[^'\n]*+')[ \t]*+:")
+FIELD_KEY = re.compile(r"[a-z][a-z0-9_-]{0,31}\Z")  # at most 32 characters, matched once per line
+FIELD_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")  # one character class
 ATX = re.compile(r"#{1,6}(?:[ \t]+|$)")  # at most six #, then spaces with nothing after them to fail
 # A backtick fence's info string holds no backtick. The run of backticks is taken whole and never
 # given back (a shorter run would leave a backtick in front of the lookahead, which fails the same
@@ -163,15 +174,20 @@ class Rendered:
     findings: (line, message) for each thing written that is not rendered as
     markdown, in line order. counts: how many of each kind of thing renders.
     images: (line, path) for each image whose file is in the pin, by its path
-    under www/."""
+    under www/. fields: (key, value) for each field of the page's frontmatter,
+    in the order written; empty when it has none or its block was refused.
+    front: the (line, message) of each problem with the frontmatter block, which
+    findings also holds."""
 
-    __slots__ = ("html", "findings", "counts", "images")
+    __slots__ = ("html", "findings", "counts", "images", "fields", "front")
 
-    def __init__(self, body, findings, counts, images):
+    def __init__(self, body, findings, counts, images, fields=(), front=()):
         self.html = body
         self.findings = findings
         self.counts = counts
         self.images = images
+        self.fields = fields
+        self.front = front
 
 
 def escape(text):
@@ -305,9 +321,8 @@ class _Parser:
     CommonMark spec's appendix: match the open containers, then look for new
     block starts, then add what is left as text."""
 
-    def __init__(self, report, frontmatter_end):
+    def __init__(self, report):
         self.report = report
-        self.frontmatter_end = frontmatter_end
         self.doc = _Block("document", None, 0)
         self.tip = self.doc
         self.abbreviations = {}
@@ -470,7 +485,7 @@ class _Parser:
     def _paragraph_line(self, paragraph, lazy):
         rest = self._rest()
         number = self.number
-        if not lazy and UNDERLINE.match(rest) and number != self.frontmatter_end:
+        if not lazy and UNDERLINE.match(rest):
             self._underlined()
         if DEFINITION.match(rest):
             self.report(number, "definition list", "a definition list is not supported and shows as text")
@@ -600,7 +615,7 @@ class _Parser:
                     self._touch(container)
                     return DONE
             if RULE.match(text, at):
-                if container.kind == "paragraph" and DASHES.match(text, at) and number != self.frontmatter_end:
+                if container.kind == "paragraph" and DASHES.match(text, at):
                     self._underlined()
                 self._close_unmatched()
                 self._add("rule")
@@ -1301,15 +1316,70 @@ def _trie(words):
     return pattern(root)
 
 
+def _field(text, fields, first):
+    """One line inside a frontmatter block: (key, value) if it is a field,
+    else a message saying why not. fields is what has been read so far, as
+    {key: line}."""
+    key, colon, rest = text.partition(":")
+    if not colon:
+        return "this line is not key: value"
+    if not FIELD_KEY.match(key):
+        return (f"the key {_quote(key)} is not allowed: a key is lowercase letters, digits, - and _, "
+                "starting with a letter, at most 32 characters, and the colon comes right after it")
+    if key in MANIFEST_KEYS:
+        return (f"{key} belongs in app.json, as {key}, and not in the page's frontmatter: "
+                "frontmatter holds other facts")
+    if key in fields:
+        return f"the key {key} is written twice (first on line {fields[key]})"
+    value = rest.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1].strip()
+    elif value[:1] == "[":
+        return f"the value of {key} starts with [, a list: a field is one line of text, so write tags as one comma-separated value"
+    elif value[:1] == "{":
+        return f"the value of {key} starts with {{, a mapping: a field is one line of plain text"
+    if not value:
+        return f"the value of {key} is empty"
+    if FIELD_CONTROL.search(value):
+        return f"the value of {key} holds a control character: a field is one line of plain text"
+    if len(value) > MAX_FIELD_VALUE:
+        return f"the value of {key} is longer than {MAX_FIELD_VALUE} characters"
+    return key, value
+
+
 def _frontmatter(lines):
-    """The number of the line that closes a frontmatter block at the top of
-    the page, or 0 if the page does not start with one."""
-    if not lines or lines[0].rstrip() != "---":
-        return 0
+    """Read a frontmatter block at the top of a page: (fields, end, problems).
+
+    A page has one when its first line is ---. Each line after it is blank or
+    key: value, up to the next line that is ---. fields is the (key, value)
+    pairs in the order written and end the number of the closing line; both
+    are empty, and end 0, when there is no block or the block has any problem,
+    so that a refused block is left on the page as written. problems is
+    (line, message) for each line that is not accepted, or, for a block never
+    closed, the one message saying so. One pass: every line is looked at once."""
+    if not lines or lines[0].rstrip(" \t") != "---":
+        return [], 0, []
+    fields, lines_of, problems = [], {}, []
+    too_many = False
     for index in range(1, len(lines)):
-        if lines[index].rstrip() in ("---", "..."):
-            return index + 1 if any(FRONT_KEY.match(line) for line in lines[1:index]) else 0
-    return 0
+        text = lines[index]
+        if text.rstrip(" \t") == "---":
+            return ([], 0, problems) if problems else (fields, index + 1, [])
+        if not text.strip():
+            continue
+        read = _field(text, lines_of, index + 1)
+        if isinstance(read, str):
+            problems.append((index + 1, read))
+        elif len(fields) >= MAX_FIELDS:
+            if not too_many:
+                problems.append((index + 1, f"a page has at most {MAX_FIELDS} fields"))
+                too_many = True
+        else:
+            fields.append(read)
+            lines_of[read[0]] = index + 1
+    # Never closed: every line below would be inside it, so the one thing to say is that.
+    return [], 0, [(1, "the frontmatter block that starts here is never closed: end it with a line holding "
+                       "only ---, or, if this is a rule and not a block, put something before it")]
 
 
 def render(source, page="index.md"):
@@ -1328,17 +1398,18 @@ def render(source, page="index.md"):
     if text.endswith("\n"):
         lines.pop()
     report = _Report()
+    fields, end, problems = _frontmatter(lines)
+    for number, message in problems:
+        report(number, "frontmatter", message)
+    for index in range(end):
+        lines[index] = ""  # the block is not part of the page; the lines stay so the numbers are the file's
     for index, line in enumerate(lines):
         control = CONTROL.search(line)
         if control:
             report(index + 1, "control", f"a control character (U+{ord(control.group()):04X}) shows as the "
                    "replacement character")
             lines[index] = CONTROL.sub(REPLACEMENT, line)
-    frontmatter_end = _frontmatter(lines)
-    if frontmatter_end:
-        report(1, "frontmatter", "the page starts with a frontmatter block, which a markdown page does not have: "
-               "its title, description and publish date belong in app.json, as title, description and published")
-    parser = _Parser(report, frontmatter_end)
+    parser = _Parser(report)
     for index, line in enumerate(lines):
         parser.line(line, index + 1)
     parser.finish()
@@ -1347,4 +1418,4 @@ def render(source, page="index.md"):
     body = "".join(writer.out.parts)
     if len(body.encode("utf-8")) > MAX_OUTPUT_BYTES:
         raise Unrenderable(f"rendered, it would be larger than {MAX_OUTPUT_BYTES // (1024 * 1024)} MiB")
-    return Rendered(body, report.result(), writer.counts, writer.images)
+    return Rendered(body, report.result(), writer.counts, writer.images, tuple(fields), tuple(problems[:MAX_FINDINGS]))
