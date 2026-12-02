@@ -54,7 +54,7 @@ class ListingCase(ServerCase):
             # a sandboxed pin: its markdown is not rendered
             "boxed": ({"title": "Boxed", "listed": True, "sandbox": True},
                       {"index.html": "<h1>box</h1>", "index.md": block("kind: essay")}),
-            # a front page whose frontmatter is not what the board reads
+            # a front page whose frontmatter is not what the board reads: the pin does not load
             "bad": ({"title": "Bad", "listed": True}, {"index.md": block("Kind: essay")}),
             # fields on a page that is not the front page
             "notes": ({"title": "Notes", "listed": True}, {"index.html": "x", "notes.md": block("kind: note")}),
@@ -111,8 +111,7 @@ class ShapeTests(ListingCase):
         pins = self.pins()
         self.assertEqual({name: pin["access"] for name, pin in pins.items()},
                          {"alpha": "public", "gamma": "public", "beta": "public", "coded": "code",
-                          "people": "people", "plain": "public", "boxed": "public", "bad": "public",
-                          "notes": "public"})
+                          "people": "people", "plain": "public", "boxed": "public", "notes": "public"})
         index = self.get("/")[2].decode()
         self.assertIn("access code needed", index)
         self.assertIn("sign-in needed", index)
@@ -216,14 +215,14 @@ class FieldsTests(ListingCase):
                   {"index.md": block("tags:", "  - a", "  - b")})
         self.assertEqual(self.pins()["coded"]["fields"], {"tags": ["a", "b"]})
 
-    def test_a_front_page_with_a_bad_list_has_none_but_is_listed(self):
-        write_app(self.apps, "bad", {"title": "Bad", "listed": True}, {"index.md": block("kind: x", "tags: [a, b")})
-        self.assertEqual(self.pins()["bad"]["fields"], {})
-        self.assertIn("bad", self.pins())
+    def test_a_front_page_with_a_bad_list_is_not_listed(self):
+        write_app(self.apps, "worse", {"title": "Worse", "listed": True}, {"index.md": block("kind: x", "tags: [a, b")})
+        self.assertNotIn("worse", self.pins())
+        self.assertEqual(self.get("/worse/")[0], 503)
 
-    def test_a_front_page_with_malformed_frontmatter_has_none_but_is_listed(self):
-        self.assertEqual(self.pins()["bad"]["fields"], {})
-        self.assertIn("bad", self.pins())
+    def test_a_front_page_with_malformed_frontmatter_is_not_listed(self):
+        self.assertNotIn("bad", self.pins())
+        self.assertEqual(self.get("/bad/")[0], 503)
 
     def test_only_the_front_page_s_fields_are_given(self):
         self.assertEqual(self.pins()["notes"]["fields"], {})

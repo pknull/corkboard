@@ -30,11 +30,13 @@ or a list of at most MAX_LIST_ITEMS items of at most MAX_ITEM characters, writte
 inline, [a, b, c], or as a block, the key with nothing after its colon and then
 one line for each item, two or more spaces, "- " and the item. A quoted item
 runs to the next quote of the same kind, with no escapes, and is how an item
-holds a comma or a bracket. A block that is not what the board reads (a bad
-key, a repeated key, an empty or too long value, a nested list, a mapping, a
-key that belongs in app.json, too many fields, no closing line) gives no
-fields, is reported line by line, and stays on the page as written, like any
-other construct that is not rendered.
+holds a comma or a bracket. A page whose first line is --- and whose block is not what the board reads (a
+bad key, a repeated key, an empty or too long value, a nested list, a mapping,
+a key that belongs in app.json, too many fields, no closing line) is refused,
+not rendered: render raises BadFrontmatter, and the board treats the pin as it
+treats one with a broken manifest. Nothing of such a block ever reaches a page.
+So a page cannot begin with a thematic break written ---: write it *** or ___,
+or start the page with text.
 
 Addresses: a link may go to http:, https: or mailto:, or to a relative address
 that stays inside the pin or names a path on the site (/...). An image may use
@@ -178,6 +180,23 @@ class Unrenderable(ValueError):
     """The page cannot be rendered at all. The message says why."""
 
 
+class BadFrontmatter(ValueError):
+    """The page's first line is the --- fence and the block it opens is not what
+    the board reads, so the page is refused whole: nothing of the block is
+    rendered. problems is (line, message) for each fault, the first MAX_FINDINGS
+    of them; count is how many there are. The message names the first, for the
+    author, and repeats nothing of any value."""
+
+    def __init__(self, problems, count):
+        self.problems = tuple(problems[:MAX_FINDINGS])
+        self.count = count
+        line, message = problems[0]
+        more = f" (and {count - 1} more)" if count > 1 else ""
+        super().__init__(f"the frontmatter block that begins on line 1 is not what the board reads: "
+                         f"line {line}: {message}{more}; a page that opens with a horizontal rule "
+                         "must write it *** and not ---")
+
+
 class Rendered:
     """A rendered page body, with what check should say about it.
 
@@ -186,19 +205,16 @@ class Rendered:
     images: (line, path) for each image whose file is in the pin, by its path
     under www/. fields: (key, value) for each field of the page's frontmatter,
     in the order written, a value being a string or, for a list, a tuple of
-    strings; empty when it has none or its block was refused.
-    front: the (line, message) of each problem with the frontmatter block, which
-    findings also holds."""
+    strings; empty when it has none."""
 
-    __slots__ = ("html", "findings", "counts", "images", "fields", "front")
+    __slots__ = ("html", "findings", "counts", "images", "fields")
 
-    def __init__(self, body, findings, counts, images, fields=(), front=()):
+    def __init__(self, body, findings, counts, images, fields=()):
         self.html = body
         self.findings = findings
         self.counts = counts
         self.images = images
         self.fields = fields
-        self.front = front
 
 
 def escape(text):
@@ -1533,8 +1549,8 @@ def _frontmatter(lines):
     key: value, or an item of a block list, up to the next line that is ---.
     fields is the (key, value) pairs in the order written, a list's value a
     tuple, and end the number of the closing line; both are empty, and end 0,
-    when there is no block or the block has any problem, so that a refused
-    block is left on the page as written. problems is (line, message) for each
+    when there is no block or the block has any problem (render then refuses
+    the page). problems is (line, message) for each
     line that is not accepted, or, for a block never closed, the one message
     saying so. One pass: every line is looked at once."""
     if not lines or lines[0].rstrip(" \t") != "---":
@@ -1571,12 +1587,13 @@ def _frontmatter(lines):
                 fields.append(read)
     # Never closed: every line below would be inside it, so the one thing to say is that.
     return [], 0, [(1, "the frontmatter block that starts here is never closed: end it with a line holding "
-                       "only ---, or, if this is a rule and not a block, put something before it")]
+                       "only ---")]
 
 
 def render(source, page="index.md"):
     """Render a markdown page's bytes. page is its path under www/. Raises
-    Unrenderable for a page that is too large or not UTF-8."""
+    Unrenderable for a page that is too large or not UTF-8, and BadFrontmatter
+    for one that opens a frontmatter block that is not what the board reads."""
     if len(source) > MAX_SOURCE_BYTES:
         raise Unrenderable(f"it is larger than {MAX_SOURCE_BYTES // 1024} KiB")
     try:
@@ -1591,8 +1608,8 @@ def render(source, page="index.md"):
         lines.pop()
     report = _Report()
     fields, end, problems = _frontmatter(lines)
-    for number, message in problems:
-        report(number, "frontmatter", message)
+    if problems:
+        raise BadFrontmatter(problems, len(problems))
     for index in range(end):
         lines[index] = ""  # the block is not part of the page; the lines stay so the numbers are the file's
     for index, line in enumerate(lines):
@@ -1610,4 +1627,4 @@ def render(source, page="index.md"):
     body = "".join(writer.out.parts)
     if len(body.encode("utf-8")) > MAX_OUTPUT_BYTES:
         raise Unrenderable(f"rendered, it would be larger than {MAX_OUTPUT_BYTES // (1024 * 1024)} MiB")
-    return Rendered(body, report.result(), writer.counts, writer.images, tuple(fields), tuple(problems[:MAX_FINDINGS]))
+    return Rendered(body, report.result(), writer.counts, writer.images, tuple(fields))

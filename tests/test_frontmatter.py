@@ -11,12 +11,22 @@ import time
 from corkboard import apps, markdown
 from corkboard.__main__ import main
 from tests.support import TempDirCase, write_app
+from tests.test_server import ServerCase
 
 POST = {"title": "Legacy", "listed": True, "published": "2026-08-09"}
 
 
 def render(text, page="index.md"):
     return markdown.render(text if isinstance(text, bytes) else text.encode("utf-8"), page)
+
+
+def refusal(text, page="index.md"):
+    """The BadFrontmatter a page raises: its block is refused, and nothing of it is rendered."""
+    try:
+        markdown.render(text if isinstance(text, bytes) else text.encode("utf-8"), page)
+    except markdown.BadFrontmatter as problem:
+        return problem
+    raise AssertionError("the page rendered: its block was not refused")
 
 
 def block(*lines, body="Body.\n"):
@@ -261,31 +271,34 @@ class ReadingTests(TempDirCase):
         rendered = render("\n---\nkind: essay\n---\n")
         self.assertIn("<hr", rendered.html)
 
-    def test_what_is_refused_names_the_line_and_gives_no_fields(self):
+    def test_what_is_refused_names_the_line_and_renders_nothing(self):
         for name, text, line, words in REFUSED:
             with self.subTest(name):
-                rendered = render(text)
-                self.assertEqual(list(rendered.fields), [], name)
-                named = [message for number, message in rendered.findings if number == line]
-                self.assertTrue(named, f"{name}: nothing is said of line {line}: {rendered.findings}")
+                problem = refusal(text)
+                named = [message for number, message in problem.problems if number == line]
+                self.assertTrue(named, f"{name}: nothing is said of line {line}: {problem.problems}")
                 self.assertTrue(any(words in message for message in named), f"{name}: {named}")
 
-    def test_a_refused_block_is_shown_as_written_and_not_hidden(self):
-        # The same rule as any construct the board does not render: the text stays on the page.
-        rendered = render(block("Kind: essay", "gptzero: x"))
-        self.assertIn("Kind: essay", rendered.html)
-        self.assertIn("gptzero: x", rendered.html)
+    def test_a_refused_block_is_refused_and_never_shown(self):
+        problem = refusal(block("Kind: essay", "gptzero: x"))
+        self.assertNotIn("gptzero", str(problem))
+        self.assertEqual([n for n, _ in problem.problems], [2])
 
     def test_a_refused_title_says_where_it_belongs(self):
-        rendered = render(block("title: Legacy"))
-        message = [m for n, m in rendered.findings if n == 2][0]
+        problem = refusal(block("title: Legacy"))
+        message = [m for n, m in problem.problems if n == 2][0]
         self.assertIn("title", message)
         self.assertIn("app.json", message)
 
     def test_every_bad_line_is_named_not_only_the_first(self):
-        rendered = render(block("Kind: a", "ok: b", "no colon", "title: c"))
-        # (line 6 is the closing --- read as the underline of a heading: the refused block stays as written)
-        self.assertEqual(sorted({n for n, _ in rendered.findings if n < 6}), [2, 4, 5])
+        problem = refusal(block("Kind: a", "ok: b", "no colon", "title: c"))
+        self.assertEqual(sorted({n for n, _ in problem.problems}), [2, 4, 5])
+        self.assertEqual(problem.count, 3)
+        self.assertIn("line 2", str(problem))
+        self.assertIn("2 more", str(problem))
+
+    def test_the_message_says_how_to_write_a_rule(self):
+        self.assertIn("***", str(refusal("---\n\nProse.\n\n---\n")))
 
     def test_the_line_numbers_stay_those_of_the_file_below_a_block(self):
         rendered = render(block("kind: essay", body="Fine.\n\n<b>raw</b>\n"))
@@ -293,27 +306,26 @@ class ReadingTests(TempDirCase):
 
     def test_a_block_of_200000_dashes_is_refused_quickly(self):
         started = time.monotonic()
-        rendered = render("---\n" + "-" * 200000 + "\n---\n")
+        problem = refusal("---\n" + "-" * 200000 + "\n---\n")
         self.assertLess(time.monotonic() - started, 2)
-        self.assertEqual(list(rendered.fields), [])
-        self.assertTrue([n for n, _ in rendered.findings if n == 2])
+        self.assertTrue([n for n, _ in problem.problems if n == 2])
 
     def test_a_file_of_many_blocks_of_dashes_is_quick(self):
         started = time.monotonic()
-        rendered = render("---\n" * 60000)
+        rendered = render("---\n" * 60000)  # an empty block, then 59,998 rules
         self.assertLess(time.monotonic() - started, 5)
         self.assertEqual(list(rendered.fields), [])
 
     def test_a_block_of_many_bad_lines_lists_a_bounded_number(self):
         started = time.monotonic()
-        rendered = render("---\n" + "no colon here\n" * 15000 + "---\n")
+        problem = refusal("---\n" + "no colon here\n" * 15000 + "---\n")
         self.assertLess(time.monotonic() - started, 5)
-        self.assertLessEqual(len(rendered.findings), markdown.MAX_FINDINGS + 1)
+        self.assertEqual(len(problem.problems), markdown.MAX_FINDINGS)
+        self.assertEqual(problem.count, 15000)
 
     def test_a_block_that_is_very_long_in_good_lines_is_refused_at_thirteen(self):
-        rendered = render("---\n" + "".join(f"k{n}: v\n" for n in range(5000)) + "---\n")
-        self.assertEqual(list(rendered.fields), [])
-        self.assertEqual([n for n, _ in rendered.findings if n < 5002], [14])
+        problem = refusal("---\n" + "".join(f"k{n}: v\n" for n in range(5000)) + "---\n")
+        self.assertEqual([n for n, _ in problem.problems if n < 5002], [14])
 
 
 class LoadedTests(TempDirCase):
@@ -345,19 +357,17 @@ class LoadedTests(TempDirCase):
         app = self.load(block("kind: essay", "gptzero: x"))
         self.assertEqual(app.pages["index.html"].fields, (("kind", "essay"), ("gptzero", "x")))
 
-    def test_a_folder_placed_without_the_checker_loads_and_shows_the_block_as_written(self):
+    def test_a_folder_placed_without_the_checker_does_not_load_with_a_bad_block(self):
         app = self.load(block("Kind: essay", "title: nope", body="Body.\n"))
-        self.assertIsNone(app.error)
-        page = app.pages["index.html"].body.decode("utf-8")
-        self.assertIn("Kind: essay", page)
-        self.assertEqual(app.pages["index.html"].fields, ())
-        self.assertTrue(app.pages["index.html"].findings)
+        self.assertIn("www/index.md", app.error)
+        self.assertIn("line 2", app.error)
+        self.assertEqual(app.pages, {})
 
-    def test_an_unterminated_block_loads_and_is_shown_as_written(self):
+    def test_an_unterminated_block_does_not_load(self):
         app = self.load("---\nkind: essay\n\nBody.\n")
-        self.assertIsNone(app.error)
-        self.assertIn("kind: essay", app.pages["index.html"].body.decode("utf-8"))
-        self.assertEqual(app.pages["index.html"].fields, ())
+        self.assertIn("line 1", app.error)
+        self.assertIn("never closed", app.error)
+        self.assertEqual(app.pages, {})
 
     def test_every_markdown_page_is_read_not_only_the_front_page(self):
         app = self.load("Front.\n", extra={"notes.md": block("kind: note")})
@@ -390,8 +400,7 @@ class CheckTests(TempDirCase):
         folder = write_app(self.apps, "post", POST, {"index.md": block("kind: essay", "Gptzero: x")})
         code, _, err = self.run_check(folder)
         self.assertEqual(code, 1)
-        self.assertIn("PROBLEM: www/index.md: the frontmatter block is not what the board reads\n", err)
-        self.assertIn("  line 3: ", err)
+        self.assertRegex(err, r"PROBLEM: www/index\.md: the frontmatter block .* line 3: ")
         self.assertIn("not ready to pin", err)
 
     def test_check_says_a_title_belongs_in_the_manifest(self):
@@ -405,7 +414,7 @@ class CheckTests(TempDirCase):
         folder = write_app(self.apps, "post", POST, {"index.md": "---\nkind: essay\n\nBody.\n"})
         code, _, err = self.run_check(folder)
         self.assertEqual(code, 1)
-        self.assertIn("  line 1: ", err)
+        self.assertRegex(err, r"PROBLEM: www/index\.md: .* line 1: ")
         self.assertIn("closed", err)
 
 
@@ -414,13 +423,8 @@ class ListReadingTests(TempDirCase):
         rendered = render(block("tags: [c, a, b]", "more:", "  - z", "  - y"))
         self.assertEqual(list(rendered.fields), [("tags", ("c", "a", "b")), ("more", ("z", "y"))])
 
-    def test_a_refused_list_gives_no_field_at_all_even_the_good_ones(self):
-        rendered = render(block("kind: essay", "tags: [a, b"))
-        self.assertEqual(list(rendered.fields), [])
-
-    def test_a_refused_list_stays_on_the_page_as_written(self):
-        rendered = render(block("tags: [a, b", "kind: essay"))
-        self.assertIn("tags: [a, b", rendered.html)
+    def test_a_refused_list_refuses_the_whole_page_even_with_good_fields(self):
+        refusal(block("kind: essay", "tags: [a, b"))
 
     def test_the_hostile_items_never_reach_the_page(self):
         rendered = render(block("tags: [<script>alert(1)</script>]", "more:", "  - x\"><img src=x>", "  - '<b>'"))
@@ -429,34 +433,30 @@ class ListReadingTests(TempDirCase):
         self.assertNotIn("<img", rendered.html)
 
     def test_every_bad_list_line_is_named(self):
-        rendered = render(block("tags:", " - a", "  - b: c", "  - " + "i" * 65, "other: [x"))
-        self.assertEqual(sorted({n for n, _ in rendered.findings if n < 7}), [3, 4, 5, 6])
+        problem = refusal(block("tags:", " - a", "  - b: c", "  - " + "i" * 65, "other: [x"))
+        self.assertEqual(sorted({n for n, _ in problem.problems}), [3, 4, 5, 6])
 
     def test_too_many_items_is_said_once_and_not_for_every_line(self):
-        rendered = render(block("tags:", *[f"  - t{n}" for n in range(5000)]))
-        self.assertEqual(list(rendered.fields), [])
-        self.assertEqual([n for n, m in rendered.findings if "32" in m], [35])
+        problem = refusal(block("tags:", *[f"  - t{n}" for n in range(5000)]))
+        self.assertEqual([n for n, m in problem.problems if "32" in m], [35])
 
     def test_a_very_long_inline_list_is_refused_quickly(self):
         started = time.monotonic()
-        rendered = render(block("tags: [" + "a," * 100000 + "a]"))
+        problem = refusal(block("tags: [" + "a," * 100000 + "a]"))
         self.assertLess(time.monotonic() - started, 2)
-        self.assertEqual(list(rendered.fields), [])
-        self.assertTrue([n for n, _ in rendered.findings if n == 2])
+        self.assertTrue([n for n, _ in problem.problems if n == 2])
 
     def test_a_very_long_unclosed_list_is_refused_quickly(self):
         started = time.monotonic()
         for text in ("[" * 200000, "[" + "'a, " * 50000, '["' * 60000):
-            rendered = render(block("tags: " + text))
-            self.assertEqual(list(rendered.fields), [])
+            refusal(block("tags: " + text))
         self.assertLess(time.monotonic() - started, 4)
 
     def test_a_block_of_forty_thousand_indented_lines_is_quick(self):
         started = time.monotonic()
-        rendered = render("---\ntags:\n" + "  - a\n" * 40000 + "---\n")
+        problem = refusal("---\ntags:\n" + "  - a\n" * 40000 + "---\n")
         self.assertLess(time.monotonic() - started, 4)
-        self.assertEqual(list(rendered.fields), [])
-        self.assertLessEqual(len(rendered.findings), markdown.MAX_FINDINGS + 1)
+        self.assertLessEqual(len(problem.problems), markdown.MAX_FINDINGS)
 
 
 class ListCheckTests(TempDirCase):
@@ -478,14 +478,13 @@ class ListCheckTests(TempDirCase):
         folder = write_app(self.apps, "post", POST, {"index.md": block("tags:", "  - a", "  - b: c")})
         code, _, err = self.run_check(folder)
         self.assertEqual(code, 1)
-        self.assertIn("PROBLEM: www/index.md: the frontmatter block is not what the board reads\n", err)
-        self.assertIn("  line 4: ", err)
+        self.assertRegex(err, r"PROBLEM: www/index\.md: the frontmatter block .* line 4: ")
 
     def test_check_refuses_a_nested_list_and_names_the_line(self):
         folder = write_app(self.apps, "post", POST, {"index.md": block("tags:", "  - a", "    - b")})
         code, _, err = self.run_check(folder)
         self.assertEqual(code, 1)
-        self.assertIn("  line 4: ", err)
+        self.assertRegex(err, r"PROBLEM: www/index\.md: .* line 4: ")
         self.assertIn("nested", err)
 
 
@@ -609,7 +608,8 @@ class TypeTests(TempDirCase):
     def test_a_long_run_of_digits_is_quick(self):
         started = time.monotonic()
         for text in ("9" * 200, "9" * 150 + ".", "9" * 100 + "." + "9" * 100, "-" + "0" * 200):
-            render(block("v: " + text))
+            with contextlib.suppress(markdown.BadFrontmatter):  # the last is over the 200 characters of a value
+                render(block("v: " + text))
         self.assertLess(time.monotonic() - started, 1)
 
     def test_check_prints_each_field_with_its_type_visible(self):
@@ -631,3 +631,128 @@ class TypeTests(TempDirCase):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             main(["check", folder])
         self.assertIn('note = "say \\"hi\\" <b>"', out.getvalue())
+
+
+# A malformed block fails closed. Each page starts with the --- fence, and every byte of its block is
+# a sentinel no other page of the board carries, so a response that holds any of them has shown the block.
+SENTINEL = "zq9-sentinel"
+MALFORMED_PAGES = [
+    ("a private line, then a bad key (the review's example)",
+     f"---\nprivate: {SENTINEL}-private\nBad: {SENTINEL}-bad\n---\nBody.\n"),
+    ("a block never closed", f"---\nprivate: {SENTINEL}-open\n\nBody.\n"),
+    ("a value holding image markup beside a bad key",
+     f"---\nnote: ![{SENTINEL}-alt](https://collector.example/{SENTINEL}-pixel)\nBad: x\n---\nBody.\n"),
+    ("a value holding image markup in a block never closed",
+     f"---\nnote: ![{SENTINEL}-alt](https://collector.example/{SENTINEL}-pixel)\nBody.\n"),
+    ("a repeated key", f"---\nkind: {SENTINEL}-a\nkind: {SENTINEL}-b\n---\nBody.\n"),
+    ("a key that belongs in app.json", f"---\ntitle: {SENTINEL}-title\n---\nBody.\n"),
+    ("a value over its limit", f"---\nnote: {SENTINEL}-{'v' * 200}\n---\nBody.\n"),
+    ("thirteen fields", "---\n" + "".join(f"k{n}: {SENTINEL}-{n}\n" for n in range(13)) + "---\nBody.\n"),
+    ("a list never closed", f"---\ntags: [{SENTINEL}-a, b\n---\nBody.\n"),
+]
+
+
+class FailsClosedTests(ServerCase):
+    """A page whose first line is the --- fence and whose block is not what the board reads is
+    refused like a pin with a broken manifest: it does not load, it is not served and not listed,
+    and no part of its block is in any response."""
+
+    def paths(self):
+        return ["/", "/post/", "/post", "/post/index.html", "/post/index.md", "/post/api/x",
+                "/_host/pins.json", "/_host/people", "/quiet/", "/coded/"]
+
+    def responses(self):
+        for path in self.paths():
+            for method in ("GET", "HEAD"):
+                status, headers, body = self.request(method, path)
+                yield path, method, status, headers, body
+
+    def test_no_byte_of_the_block_is_in_any_response(self):
+        for name, text in MALFORMED_PAGES:
+            with self.subTest(name):
+                write_app(self.apps, "post", {"title": "Post", "listed": True}, {"index.md": text})
+                write_app(self.apps, "quiet", {"title": "Quiet"}, {"index.md": text})
+                write_app(self.apps, "coded", {"title": "Coded", "listed": True, "read": "code", "code": "dice-and-tea"},
+                          {"index.md": text})
+                for path, method, status, headers, body in self.responses():
+                    self.assertNotIn(SENTINEL.encode(), body, f"{method} {path}")
+                    self.assertNotIn(b"collector.example", body, f"{method} {path}")
+                    self.assertNotIn(b"<img", body, f"{method} {path}")
+                    self.assertNotIn(SENTINEL.encode(), "".join(headers.values()).encode(), f"{method} {path}")
+                self.assertEqual(self.get("/post/")[0], 503)
+                self.assertEqual(self.get("/post/index.html")[0], 503)
+                self.assertEqual(self.get("/quiet/")[0], 503)
+
+    def test_the_pin_is_not_listed_on_the_index_or_in_the_json(self):
+        write_app(self.apps, "post", {"title": "Post", "listed": True}, {"index.md": MALFORMED_PAGES[0][1]})
+        write_app(self.apps, "good", {"title": "Good", "listed": True}, {"index.md": block("kind: essay")})
+        self.assertNotIn(b'href="/post/"', self.get("/")[2])
+        self.assertIn(b'href="/good/"', self.get("/")[2])
+        names = [pin["name"] for pin in json.loads(self.get("/_host/pins.json")[2])["pins"]]
+        self.assertEqual(names, ["good"])
+
+    def test_a_pin_that_was_good_stops_being_served_when_its_block_goes_bad(self):
+        write_app(self.apps, "post", {"title": "Post", "listed": True}, {"index.md": block("kind: essay")})
+        self.assertEqual(self.get("/post/")[0], 200)
+        time.sleep(0.01)
+        write_app(self.apps, "post", {"title": "Post", "listed": True}, {"index.md": MALFORMED_PAGES[0][1]})
+        self.assertEqual(self.get("/post/")[0], 503)
+        self.assertEqual([pin["name"] for pin in json.loads(self.get("/_host/pins.json")[2])["pins"]], [])
+
+    def test_it_fails_to_load_with_an_error_naming_the_page_and_the_line(self):
+        for name, text in MALFORMED_PAGES:
+            with self.subTest(name):
+                write_app(self.apps, "post", {"title": "Post"}, {"index.md": text})
+                logged = []
+                app = apps.load("post", os.path.join(self.apps, "post"), logged.append)
+                self.assertIsNotNone(app.error)
+                self.assertIn("www/index.md", app.error)
+                self.assertRegex(app.error, r"line \d+")
+                self.assertNotIn(SENTINEL, app.error)  # the error is for the author and holds none of the block
+                self.assertEqual(app.pages, {})
+                self.assertTrue(any("not loaded" in line and "www/index.md" in line for line in logged), logged)
+
+    def test_another_page_of_the_pin_with_a_bad_block_fails_the_pin_too(self):
+        write_app(self.apps, "post", {"title": "Post"},
+                  {"index.md": "Front.\n", "notes.md": MALFORMED_PAGES[0][1]})
+        app = apps.load("post", os.path.join(self.apps, "post"), lambda line: None)
+        self.assertIn("www/notes.md", app.error)
+
+    def test_a_value_holding_image_markup_in_a_good_block_is_text_and_never_an_image(self):
+        text = block(f"note: ![{SENTINEL}-alt](https://collector.example/{SENTINEL}-pixel)")
+        write_app(self.apps, "post", {"title": "Post", "listed": True}, {"index.md": text})
+        status, _, body = self.get("/post/")
+        self.assertEqual(status, 200)
+        self.assertNotIn(SENTINEL.encode(), body)
+        self.assertNotIn(b"<img", body)
+        pins = json.loads(self.get("/_host/pins.json")[2])["pins"]
+        self.assertEqual(pins[0]["fields"], {"note": f"![{SENTINEL}-alt](https://collector.example/{SENTINEL}-pixel)"})
+
+
+class FailsClosedCheckTests(TempDirCase):
+    def run_check(self, folder):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(["check", folder])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_check_refuses_each_malformed_page_naming_the_page_and_the_line(self):
+        for name, text in MALFORMED_PAGES:
+            with self.subTest(name):
+                folder = write_app(self.apps, "post", POST, {"index.md": text})
+                code, out, err = self.run_check(folder)
+                self.assertEqual(code, 1, name)
+                self.assertRegex(err, r"PROBLEM: .*www/index\.md.*line \d+")
+                self.assertIn("not ready to pin", err)
+                self.assertNotIn("ready to pin\n", out)
+
+    def test_a_page_beginning_with_a_rule_is_refused_and_the_error_says_what_to_write(self):
+        folder = write_app(self.apps, "post", POST, {"index.md": "---\n\nA paragraph.\n\n---\n\nMore.\n"})
+        code, _, err = self.run_check(folder)
+        self.assertEqual(code, 1)
+        self.assertIn("***", err)
+
+    def test_a_page_beginning_with_a_star_rule_is_fine(self):
+        folder = write_app(self.apps, "post", POST, {"index.md": "***\n\nA paragraph.\n\n---\n\nMore.\n"})
+        code, out, err = self.run_check(folder)
+        self.assertEqual(code, 0, err)

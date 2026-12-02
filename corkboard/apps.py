@@ -93,7 +93,7 @@ class App:
 class Page:
     """A markdown page as the board serves it, and what check says of it."""
 
-    __slots__ = ("source", "body", "etag", "findings", "counts", "images", "fields", "front")
+    __slots__ = ("source", "body", "etag", "findings", "counts", "images", "fields")
 
     def __init__(self, source, body, rendered):
         self.source = source
@@ -103,7 +103,6 @@ class Page:
         self.counts = rendered.counts
         self.images = rendered.images
         self.fields = rendered.fields
-        self.front = rendered.front
 
 
 class _NotLoaded(Exception):
@@ -231,6 +230,9 @@ def _render_pages(manifest, sources, files, log, name):
         try:
             with _RENDERING:
                 rendered = markdown.render(source, rel)
+        except markdown.BadFrontmatter as problem:
+            # as a broken manifest does: the pin does not load, so nothing of the block is served or listed
+            raise _NotLoaded(f"www/{rel}: {problem}") from None
         except markdown.Unrenderable as problem:
             unrendered.append((rel, str(problem)))
             continue
