@@ -25,11 +25,16 @@ levels or a blockquote deeper than three.
 Frontmatter: a page whose first line is --- may open with a block of
 key: value lines, closed by a line of ---. The board reads the block and does
 not show it: the fields are kept with the page (Rendered.fields), at most
-MAX_FIELDS of them, each value one line of at most MAX_FIELD_VALUE characters.
-A block that is not what the board reads (a bad key, a repeated key, an empty
-or too long value, a key that belongs in app.json, too many fields, no closing
-line) gives no fields, is reported line by line, and stays on the page as
-written, like any other construct that is not rendered.
+MAX_FIELDS of them. A value is one line of at most MAX_FIELD_VALUE characters,
+or a list of at most MAX_LIST_ITEMS items of at most MAX_ITEM characters, written
+inline, [a, b, c], or as a block, the key with nothing after its colon and then
+one line for each item, two or more spaces, "- " and the item. A quoted item
+runs to the next quote of the same kind, with no escapes, and is how an item
+holds a comma or a bracket. A block that is not what the board reads (a bad
+key, a repeated key, an empty or too long value, a nested list, a mapping, a
+key that belongs in app.json, too many fields, no closing line) gives no
+fields, is reported line by line, and stays on the page as written, like any
+other construct that is not rendered.
 
 Addresses: a link may go to http:, https: or mailto:, or to a relative address
 that stays inside the pin or names a path on the site (/...). An image may use
@@ -74,6 +79,8 @@ MAX_ABBREVIATION_TITLE = 200
 MAX_FINDINGS = 100
 MAX_FIELDS = 12  # frontmatter fields on a page
 MAX_FIELD_VALUE = 200  # characters in one field's value
+MAX_LIST_ITEMS = 32  # items in a field that is a list
+MAX_ITEM = 64  # characters in one item
 MANIFEST_KEYS = ("title", "description", "published")  # facts that belong in app.json, not in frontmatter
 MAX_LINK_PARENS = 32
 MAX_TAG = 1000
@@ -91,6 +98,7 @@ PUNCTUATION = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")  # one character class
 FIELD_KEY = re.compile(r"[a-z][a-z0-9_-]{0,31}\Z")  # at most 32 characters, matched once per line
 FIELD_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")  # one character class
+FLOW_STOP = re.compile(r"[,\[\]]")  # one character class: what ends an unquoted item of an inline list
 ATX = re.compile(r"#{1,6}(?:[ \t]+|$)")  # at most six #, then spaces with nothing after them to fail
 # A backtick fence's info string holds no backtick. The run of backticks is taken whole and never
 # given back (a shorter run would leave a backtick in front of the lookahead, which fails the same
@@ -175,7 +183,8 @@ class Rendered:
     markdown, in line order. counts: how many of each kind of thing renders.
     images: (line, path) for each image whose file is in the pin, by its path
     under www/. fields: (key, value) for each field of the page's frontmatter,
-    in the order written; empty when it has none or its block was refused.
+    in the order written, a value being a string or, for a list, a tuple of
+    strings; empty when it has none or its block was refused.
     front: the (line, message) of each problem with the frontmatter block, which
     findings also holds."""
 
@@ -1316,10 +1325,159 @@ def _trie(words):
     return pattern(root)
 
 
-def _field(text, fields, first):
+class _Open:
+    """A key with nothing after its colon, whose items are the indented
+    "- item" lines that follow it."""
+
+    __slots__ = ("key", "line", "items", "indent", "seen", "bad", "full")
+
+    def __init__(self, key, line):
+        self.key = key
+        self.line = line
+        self.items = []
+        self.indent = None  # the indentation of the first item: all must match it
+        self.seen = False  # whether any indented line has followed the key
+        self.bad = False
+        self.full = False  # the "at most 32 items" message has been given
+
+
+def _list_item(raw, quoted):
+    """One item of a list, cut from its line: (item, None), or (None, why not).
+    A quoted item is the text inside its quotes, any other the text between
+    its separators; either way it loses surrounding whitespace."""
+    text = raw.strip()
+    if not text:
+        return None, "an empty item: write something between the commas, or leave the item out"
+    if not quoted:
+        if text[0] == "[" or text == "-" or text.startswith("- "):
+            return None, ("an item that starts with [ or - is a nested list, which a field does not hold: "
+                          "quote the item to write it as text")
+        if text[0] == "{" or text.endswith(":") or ": " in text:
+            return None, ("an item that looks like a mapping (key: value) is not held: "
+                          "quote the item to write it as text")
+    if FIELD_CONTROL.search(text):
+        return None, "an item holds a control character: an item is one line of plain text"
+    if len(text) > MAX_ITEM:
+        return None, f"an item is longer than {MAX_ITEM} characters"
+    return text, None
+
+
+def _flow(text):
+    """The items of an inline list, text being the value from its [ on:
+    (items, None), or (None, why not). One pass over the line."""
+    items, at, end = [], 1, len(text)
+    while True:
+        while at < end and text[at] in " \t":
+            at += 1
+        if at == end:
+            return None, "the list starts with [ and is never closed: end it with ] on the same line"
+        mark = text[at]
+        if mark == "]":
+            if items:
+                return None, "an empty item after the last comma"
+            return None, "the list is empty: a list has at least one item"
+        if mark == ",":
+            return None, "an empty item: a comma with nothing before it"
+        if mark in "\"'":
+            stop = text.find(mark, at + 1)
+            if stop < 0:
+                return None, f"a quote ({mark}) is opened and never closed: an item in quotes ends at the next {mark}"
+            raw, quoted, at = text[at + 1:stop], True, stop + 1
+        else:
+            found = FLOW_STOP.search(text, at)
+            if found is None:
+                return None, "the list starts with [ and is never closed: end it with ] on the same line"
+            if found.group() == "[":
+                if found.start() == at:
+                    return None, "a list inside a list is nested, which a field does not hold: quote the item to write it as text"
+                return None, "an item holding [ must be quoted"
+            raw, quoted, at = text[at:found.start()], False, found.start()
+        item, why = _list_item(raw, quoted)
+        if why:
+            return None, why
+        items.append(item)
+        if len(items) > MAX_LIST_ITEMS:
+            return None, f"a list has at most {MAX_LIST_ITEMS} items"
+        while at < end and text[at] in " \t":
+            at += 1
+        if at == end:
+            return None, "the list starts with [ and is never closed: end it with ] on the same line"
+        mark = text[at]
+        at += 1
+        if mark == ",":
+            continue
+        if mark == "]":
+            if text[at:].strip():
+                return None, "after the closing ] nothing may follow: a list is the whole value"
+            return items, None
+        return None, "after the closing quote of an item only , or ] may come"
+
+
+def _block_item(text):
+    """The item of a "- item" line, text being what follows the "- ", trimmed:
+    (item, None), or (None, why not)."""
+    if text[:1] in ("\"", "'") and text:
+        stop = text.find(text[0], 1)
+        if stop < 0:
+            return None, f"a quote ({text[0]}) is opened and never closed: an item in quotes ends at the next {text[0]}"
+        if stop != len(text) - 1:
+            return None, "after the closing quote of an item nothing may come: an item in quotes ends at the next quote of its kind"
+        return _list_item(text[1:stop], True)
+    return _list_item(text, False)
+
+
+def _list_line(open_list, text, number, problems):
+    """One indented line under a key with nothing after its colon."""
+    open_list.seen = True
+
+    def refuse(message):
+        open_list.bad = True
+        problems.append((number, message))
+
+    if open_list.full:
+        return
+    lead = text[:len(text) - len(text.lstrip(" \t"))]
+    if "\t" in lead:
+        return refuse("an item is indented with spaces, not a tab")
+    indent = len(lead)
+    if indent < 2:
+        return refuse("a list item is indented two or more spaces under its key")
+    body = text[indent:]
+    if body != "-" and not body.startswith("- "):
+        return refuse("a list item starts with - and a space, and an item is one line: "
+                      "a line under a key with nothing after its colon is an item")
+    if open_list.indent is None:
+        open_list.indent = indent
+    elif indent != open_list.indent:
+        return refuse("an item indented differently from the first is a nested list, which a field does not hold: "
+                      "write every item at the same indentation")
+    if len(open_list.items) >= MAX_LIST_ITEMS:
+        open_list.full = True
+        return refuse(f"a list has at most {MAX_LIST_ITEMS} items")
+    item, why = _block_item(body[1:].strip())
+    if why:
+        return refuse(why)
+    open_list.items.append(item)
+
+
+def _end_list(open_list, fields, problems):
+    if not open_list.seen:
+        problems.append((open_list.line, f"the value of {open_list.key} is empty: write text after the colon, "
+                         "a list in brackets, [a, b], or the items below it, each a line of two or more spaces, "
+                         "- and the item"))
+    elif not open_list.bad:
+        fields.append((open_list.key, tuple(open_list.items)))
+
+
+def _field(text, fields):
     """One line inside a frontmatter block: (key, value) if it is a field,
-    else a message saying why not. fields is what has been read so far, as
-    {key: line}."""
+    (key, None) if it is a key with nothing after its colon, whose items are
+    the lines below it, else a message saying why not. fields is what has been
+    read so far, as {key: line}."""
+    body = text.lstrip(" \t")
+    if body == "-" or body.startswith("- "):
+        return ("a list item belongs under a key with nothing after its colon, indented two or more spaces: "
+                "this line is under no such key")
     key, colon, rest = text.partition(":")
     if not colon:
         return "this line is not key: value"
@@ -1332,12 +1490,15 @@ def _field(text, fields, first):
     if key in fields:
         return f"the key {key} is written twice (first on line {fields[key]})"
     value = rest.strip()
+    if not value:
+        return key, None
     if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
         value = value[1:-1].strip()
-    elif value[:1] == "[":
-        return f"the value of {key} starts with [, a list: a field is one line of text, so write tags as one comma-separated value"
-    elif value[:1] == "{":
-        return f"the value of {key} starts with {{, a mapping: a field is one line of plain text"
+    elif value[0] == "[":
+        items, why = _flow(value)
+        return f"the list {key}: {why}" if why else (key, tuple(items))
+    elif value[0] == "{":
+        return f"the value of {key} starts with {{, a mapping: a field is one line of plain text or a list"
     if not value:
         return f"the value of {key} is empty"
     if FIELD_CONTROL.search(value):
@@ -1350,33 +1511,46 @@ def _field(text, fields, first):
 def _frontmatter(lines):
     """Read a frontmatter block at the top of a page: (fields, end, problems).
 
-    A page has one when its first line is ---. Each line after it is blank or
-    key: value, up to the next line that is ---. fields is the (key, value)
-    pairs in the order written and end the number of the closing line; both
-    are empty, and end 0, when there is no block or the block has any problem,
-    so that a refused block is left on the page as written. problems is
-    (line, message) for each line that is not accepted, or, for a block never
-    closed, the one message saying so. One pass: every line is looked at once."""
+    A page has one when its first line is ---. Each line after it is blank,
+    key: value, or an item of a block list, up to the next line that is ---.
+    fields is the (key, value) pairs in the order written, a list's value a
+    tuple, and end the number of the closing line; both are empty, and end 0,
+    when there is no block or the block has any problem, so that a refused
+    block is left on the page as written. problems is (line, message) for each
+    line that is not accepted, or, for a block never closed, the one message
+    saying so. One pass: every line is looked at once."""
     if not lines or lines[0].rstrip(" \t") != "---":
         return [], 0, []
     fields, lines_of, problems = [], {}, []
     too_many = False
+    pending = None  # the key with nothing after its colon whose items are being read
     for index in range(1, len(lines)):
         text = lines[index]
-        if text.rstrip(" \t") == "---":
-            return ([], 0, problems) if problems else (fields, index + 1, [])
+        number = index + 1
         if not text.strip():
             continue
-        read = _field(text, lines_of, index + 1)
+        closing = text.rstrip(" \t") == "---"
+        if pending is not None and not closing and text[0] in " \t":
+            _list_line(pending, text, number, problems)
+            continue
+        if pending is not None:
+            _end_list(pending, fields, problems)
+            pending = None
+        if closing:
+            return ([], 0, problems) if problems else (fields, number, [])
+        read = _field(text, lines_of)
         if isinstance(read, str):
-            problems.append((index + 1, read))
+            problems.append((number, read))
         elif len(fields) >= MAX_FIELDS:
             if not too_many:
-                problems.append((index + 1, f"a page has at most {MAX_FIELDS} fields"))
+                problems.append((number, f"a page has at most {MAX_FIELDS} fields"))
                 too_many = True
         else:
-            fields.append(read)
-            lines_of[read[0]] = index + 1
+            lines_of[read[0]] = number
+            if read[1] is None:
+                pending = _Open(read[0], number)
+            else:
+                fields.append(read)
     # Never closed: every line below would be inside it, so the one thing to say is that.
     return [], 0, [(1, "the frontmatter block that starts here is never closed: end it with a line holding "
                        "only ---, or, if this is a rule and not a block, put something before it")]

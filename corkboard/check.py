@@ -216,6 +216,12 @@ def _rendered(counts):
     return ", ".join(parts) or "nothing: the page is empty"
 
 
+def _shown(value):
+    """A field's value as check prints it: a list in brackets, its items
+    separated by commas."""
+    return "[" + ", ".join(value) + "]" if isinstance(value, tuple) else value
+
+
 def _listing_note(app):
     """Where the fields of a pin's pages go: only the front page's, and only
     for a listed pin, are in /_host/pins.json, which anyone can read."""
@@ -337,7 +343,7 @@ def check(folder, data_dir=None, name=None):
     ]
     summary += [f"page:      www/{page.source}, served as {served}: {_rendered(page.counts)}"
                 for served, page in sorted(app.pages.items())]
-    summary += [f"field:     www/{page.source}: {key} = {value}"
+    summary += [f"field:     www/{page.source}: {key} = {_shown(value)}"
                 for _, page in sorted(app.pages.items()) for key, value in page.fields]
     summary += _listing_note(app)
     for collection, details in spec["collections"].items():

@@ -177,6 +177,25 @@ class FieldsTests(ListingCase):
     def test_a_sandboxed_pin_has_none(self):
         self.assertEqual(self.pins()["boxed"]["fields"], {})
 
+    def test_a_list_field_is_a_json_array_in_the_order_written(self):
+        write_app(self.apps, "beta", {"title": "Beta", "description": "Undated", "listed": True},
+                  {"index.md": block("kind: draft", "tags: [zeta, alpha, mid]", "also:", "  - two words", "  - '<b>x</b>'")})
+        fields = self.pins()["beta"]["fields"]
+        self.assertEqual(fields, {"kind": "draft", "tags": ["zeta", "alpha", "mid"], "also": ["two words", "<b>x</b>"]})
+        self.assertEqual(list(fields), ["kind", "tags", "also"])
+        body = self.listing()[2].decode()
+        self.assertIn('"tags":["zeta","alpha","mid"]', body)
+
+    def test_a_list_field_of_a_pin_behind_a_code_is_given_too(self):
+        write_app(self.apps, "coded", {"title": "Coded", "listed": True, "read": "code", "code": CODE},
+                  {"index.md": block("tags:", "  - a", "  - b")})
+        self.assertEqual(self.pins()["coded"]["fields"], {"tags": ["a", "b"]})
+
+    def test_a_front_page_with_a_bad_list_has_none_but_is_listed(self):
+        write_app(self.apps, "bad", {"title": "Bad", "listed": True}, {"index.md": block("kind: x", "tags: [a, b")})
+        self.assertEqual(self.pins()["bad"]["fields"], {})
+        self.assertIn("bad", self.pins())
+
     def test_a_front_page_with_malformed_frontmatter_has_none_but_is_listed(self):
         self.assertEqual(self.pins()["bad"]["fields"], {})
         self.assertIn("bad", self.pins())
@@ -304,26 +323,41 @@ class WhenItIsBuiltTests(ListingCase):
 
 
 class SizeTests(TempDirCase):
+    wide = "\U0001f600"
+
+    def worst(self, name="w" * 32, count=1):
+        """A pin with everything at its limit and every character four bytes of UTF-8: twelve fields,
+        each a list of 32 items of 64 characters."""
+        lines = []
+        for n in range(12):
+            lines.append(f"{chr(ord('a') + n) * 32}:")
+            lines += [f"  - {self.wide * 64}"] * 32
+        for number in range(count):
+            write_app(self.apps, name if count == 1 else f"pin{number}",
+                      {"title": self.wide * 80, "description": self.wide * 200, "listed": True,
+                       "published": "2026-12-01"}, {"index.md": block(*lines)})
+
     def test_the_worst_case_pin_fits_the_stated_bound(self):
-        # Everything at its limit, and every character four bytes of UTF-8.
-        wide = "\U0001f600"
-        lines = [f"{chr(ord('a') + n) * 32}: {wide * 200}" for n in range(12)]
-        write_app(self.apps, "w" * 32, {"title": wide * 80, "description": wide * 200, "listed": True,
-                                         "published": "2026-12-01"}, {"index.md": block(*lines)})
+        self.worst()
         registry = apps.Registry(self.apps, check_interval=0)
         public = "https://" + "h" * 250 + ".example"
         body = registry.listing(public)
         document = json.loads(body)
-        self.assertEqual(len(document["pins"][0]["fields"]), 12)
+        fields = document["pins"][0]["fields"]
+        self.assertEqual(len(fields), 12)
+        self.assertTrue(all(len(items) == 32 for items in fields.values()))
         self.assertLessEqual(len(body), apps.MAX_LISTING_BYTES_PER_PIN)
-        self.assertGreater(len(body), 10 * 1024)  # the bound is not a loose one
+        self.assertGreater(len(body), apps.MAX_LISTING_BYTES_PER_PIN * 0.95)  # the bound is not a loose one
+
+    def test_the_worst_case_of_twelve_long_texts_is_smaller_still(self):
+        lines = [f"{chr(ord('a') + n) * 32}: {self.wide * 200}" for n in range(12)]
+        write_app(self.apps, "w" * 32, {"title": self.wide * 80, "description": self.wide * 200, "listed": True,
+                                         "published": "2026-12-01"}, {"index.md": block(*lines)})
+        body = apps.Registry(self.apps, check_interval=0).listing("https://" + "h" * 250 + ".example")
+        self.assertLess(len(body), 16 * 1024)
 
     def test_a_hundred_worst_case_pins_stay_under_a_hundred_bounds(self):
-        wide = "\U0001f600"
-        lines = [f"{chr(ord('a') + n) * 32}: {wide * 200}" for n in range(12)]
-        for number in range(100):
-            write_app(self.apps, f"pin{number}", {"title": wide * 80, "description": wide * 200, "listed": True},
-                      {"index.md": block(*lines)})
+        self.worst(count=100)
         body = apps.Registry(self.apps, check_interval=0).listing("https://board.example")
         self.assertLess(len(body), 100 * apps.MAX_LISTING_BYTES_PER_PIN)
 

@@ -50,9 +50,10 @@ MAX_RENDERED_BYTES = 4 * 1024 * 1024  # and as rendered, which is kept in memory
 MARKDOWN = ".md"
 # One listed pin's entry in the JSON listing, at its largest: a 32-character name, a public address of
 # a 265-character host name (a DNS name is at most 253 characters), an 80-character title, a
-# 200-character description and 12 fields of a 32-character key and a 200-character value, every
-# character four bytes of UTF-8. That is 11.6 KB; a test builds it.
-MAX_LISTING_BYTES_PER_PIN = 12 * 1024
+# 200-character description and 12 fields, each a 32-character key and a list of 32 items of 64
+# characters (a text is at most 200, so a list is the larger), every character four bytes of UTF-8.
+# That is 99.1 KiB; a test builds it.
+MAX_LISTING_BYTES_PER_PIN = 100 * 1024
 SERVABLE_PATH = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*\Z")
 
 CONTENT_TYPES = {
