@@ -11,7 +11,6 @@ short-lived signed cookie, so nothing is stored for a sign-in nobody finishes.
 import base64
 import hashlib
 import hmac
-import ipaddress
 import json
 import os
 import re
@@ -109,21 +108,28 @@ def _check_public_url(value):
 
 MAX_LISTING_ORIGINS = 8
 MAX_ORIGIN = 255
-# https only, or http for a machine's own address (development). A host is lower-case
-# letters, digits and hyphens in dot-separated labels (no trailing dot, no wildcard), or
-# one bracketed IPv6 address; an optional port; and nothing after it.
+MAX_HOST = 253
+# An origin is written the way a browser serialises one, or it could never equal what a browser sends.
+# https only, or http for a machine's own address (development). The host is a DNS name, lower-case
+# letters, digits and hyphens in dot-separated labels (no empty label, none starting or ending with a
+# hyphen, no trailing dot, no wildcard) whose last label is not all digits, or exactly one of the loopback
+# forms; so 127.1, 999.1.1.1, decimal, octal and hex IPv4 spellings, other IP literals and upper case are
+# all refused. A name with letters outside a-z must be given in its punycode (xn--) form. An optional
+# port, 1 to 65535 with no leading zero, and nothing after it.
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "[::1]")
 _LABEL = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?"
-_ORIGIN = re.compile(rf"(https?)://({_LABEL}(?:\.{_LABEL})*|\[[0-9a-f:]+\])(?::([1-9][0-9]{{0,4}}))?\Z")
+_ORIGIN = re.compile(rf"(https?)://({_LABEL}(?:\.{_LABEL})*|\[::1\])(?::([1-9][0-9]{{0,4}}))?\Z")
 DEFAULT_PORTS = {"https": "443", "http": "80"}
+_NUMERIC_LAST_LABEL = re.compile(r"[0-9]+\Z|0x[0-9a-f]*\Z")  # a browser reads such a host as an IPv4 address
 
 
 def _check_listing_origins(value):
     """The origins whose pages may read /_host/pins.json from a visitor's
     browser: a list of at most MAX_LISTING_ORIGINS exact origins, each
-    scheme://host[:port] and nothing more, written the way a browser writes an
-    Origin header. Scheme and host are put in lower case, which is all that is
-    changed. The messages say which entry, never what it holds."""
+    scheme://host[:port] and nothing more, spelled exactly as a browser writes
+    an Origin header. Nothing is changed or corrected: an entry that a browser
+    would write differently is refused. The messages say which entry, never
+    what it holds."""
     if not isinstance(value, list):
         raise ConfigError("listing_origins must be a list of origins")
     if len(value) > MAX_LISTING_ORIGINS:
@@ -135,24 +141,21 @@ def _check_listing_origins(value):
             raise ConfigError(f"{where} must be text")
         if len(entry) > MAX_ORIGIN:
             raise ConfigError(f"{where} must be at most {MAX_ORIGIN} characters")
-        found = _ORIGIN.match(entry.lower()) if entry.isascii() else None
+        found = _ORIGIN.match(entry)
         if found is None:
-            raise ConfigError(f"{where} must be an origin, scheme://host[:port], and nothing more: "
-                              "no path, user name, query or fragment, and no wildcard")
+            raise ConfigError(f"{where} must be an origin, scheme://host[:port], written as a browser writes it: "
+                              "lower case, a DNS name (an international name in its xn-- form) or localhost, "
+                              "127.0.0.1 or [::1], no path, user name, query or fragment, and no wildcard")
         scheme, host, port = found.groups()
+        if host not in LOCAL_HOSTS and (len(host) > MAX_HOST or _NUMERIC_LAST_LABEL.match(host.rsplit(".", 1)[-1])):
+            raise ConfigError(f"{where}: the host must be a DNS name of at most {MAX_HOST} characters whose last "
+                              "label is not a number, or one of localhost, 127.0.0.1 and [::1]")
         if scheme == "http" and host not in LOCAL_HOSTS:
             raise ConfigError(f"{where}: http is allowed only for localhost, 127.0.0.1 and [::1]")
         if port is not None and (int(port) > 65535 or port == DEFAULT_PORTS[scheme]):
             raise ConfigError(f"{where}: the port must be 1 to 65535 and not the scheme's own, "
                               "which a browser leaves out")
-        if host.startswith("["):
-            try:
-                same = str(ipaddress.IPv6Address(host[1:-1])) == host[1:-1]
-            except ValueError:
-                same = False
-            if not same:
-                raise ConfigError(f"{where}: an IPv6 address must be written in its short lower-case form")
-        origin = f"{scheme}://{host}" + (f":{port}" if port is not None else "")
+        origin = entry
         if origin in kept:
             raise ConfigError(f"{where} repeats an earlier entry")
         kept.append(origin)

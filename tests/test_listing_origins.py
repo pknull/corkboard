@@ -45,14 +45,78 @@ class ConfigTests(TempDirCase):
     def test_good_origins_are_kept_in_the_order_written(self):
         good = ["https://example.org", "https://example.net:8443", "https://a.b-c.example.org",
                 "http://localhost", "http://localhost:8000", "http://127.0.0.1:9000",
-                "http://[::1]:9000", "https://[2001:db8::1]"]
+                "http://[::1]:9000"]
         self.assertEqual(self.origins(good), good)
-        more = ["https://192.0.2.7:65535", "https://example.org:1", "https://x"]
+        loopback = ["https://[::1]", "https://localhost:8443", "https://127.0.0.1"]
+        self.assertEqual(self.origins(loopback), loopback)
+        more = ["https://example.org:65535", "https://example.org:1", "https://x", "https://1example.org",
+                "https://123.example.org", "https://a1.b2.example.org", "https://xn--bcher-kva.example"]
         self.assertEqual(self.origins(more), more)
 
-    def test_scheme_and_host_are_written_in_lower_case_once(self):
-        self.assertEqual(self.origins(["HTTPS://Example.ORG:8443", "Http://LOCALHOST:3000"]),
-                         ["https://example.org:8443", "http://localhost:3000"])
+    def test_an_origin_is_accepted_only_spelled_as_a_browser_writes_it_so_upper_case_is_refused(self):
+        for entry in ("HTTPS://example.org", "Https://example.org", "https://Example.org", "https://EXAMPLE.ORG",
+                      "https://example.ORG:8443", "Http://localhost:3000", "http://LOCALHOST:3000",
+                      "http://localhost:3000".upper()):
+            with self.subTest(entry=entry):
+                self.refuse([entry])
+
+    def test_a_host_a_browser_would_never_send_is_refused(self):
+        for host in ("127.1", "127.0.1", "999.1.1.1", "256.1.1.1", "1.2.3.4", "192.0.2.7", "10.0.0.1",
+                     "0.0.0.0", "1.2.3", "1.2.3.4.5", "2130706433", "0x7f000001", "0x7f.0.0.1", "0177.0.0.1",
+                     "017700000001", "0x7f.1", "example.123", "example.0x7f", "example.0X7F", "example.0x", "a.b.1", "1", "12",
+                     "[::2]", "[::]", "[0::1]", "[0:0:0:0:0:0:0:1]", "[::01]", "[::ffff:127.0.0.1]",
+                     "[2001:db8::1]", "[fe80::1]", "[::1%25eth0]", "[::1]x", "[::1", "::1]", "[]",
+                     "localhost.", "example.org.", "LOCALHOST", "Localhost", "localhost.localdomain.1"):
+            for scheme in ("https", "http"):
+                with self.subTest(origin=f"{scheme}://{host}"):
+                    self.refuse([f"{scheme}://{host}"])
+                    self.refuse([f"{scheme}://{host}:8443"])
+
+    def test_the_three_loopback_forms_are_the_only_numeric_or_bracketed_hosts(self):
+        for host in ("localhost", "127.0.0.1", "[::1]"):
+            for scheme in ("https", "http"):
+                for port in ("", ":1", ":3000", ":65535"):
+                    origin = f"{scheme}://{host}{port}"
+                    with self.subTest(origin=origin):
+                        self.assertEqual(self.origins([origin]), [origin])
+
+    def test_a_dns_name_is_labels_of_lower_case_letters_digits_and_hyphens(self):
+        for host in ("example..org", ".example.org", "example.org.", "-a.example.org", "a-.example.org",
+                     "a.-b.example.org", "a.b-.example.org", "exa_mple.org", "exa mple.org", "exämple.org",
+                     "bücher.example", "例え.example", "ex*mple.org", "*.example.org", "example.org:8443:1", ""):
+            with self.subTest(host=host):
+                self.refuse([f"https://{host}"])
+        for host in ("a", "a-b", "a--b", "xn--bcher-kva.example", "xn--e1afmkfd.xn--p1ai", "a.b.c.d.e.f.g.h",
+                     "1a.example", "a1.example", "example.x1", "example.1x", "1-1.example", "123.example"):
+            with self.subTest(host=host):
+                self.assertEqual(self.origins([f"https://{host}"]), [f"https://{host}"])
+
+    def test_a_host_is_at_most_253_characters(self):
+        # The 255-character cap on a whole entry is lower still, so it is raised here to reach the rule.
+        longest = ".".join(["a" * 63] * 3 + ["b" * 61])
+        self.assertEqual(len(longest), 253)
+        saved = signin.MAX_ORIGIN
+        signin.MAX_ORIGIN = 1000
+        try:
+            self.assertEqual(self.origins([f"https://{longest}"]), [f"https://{longest}"])
+            message = self.refuse([f"https://{longest}b"])
+            self.assertNotIn(longest, message)
+        finally:
+            signin.MAX_ORIGIN = saved
+
+    def test_a_port_is_1_to_65535_with_no_leading_zero_and_not_the_schemes_own(self):
+        for port in ("0", "00", "01", "080", "0443", "65536", "70000", "100000", "-1", "+1", "1_0", " 1", "1 ",
+                     "０", "8e3", "0x50", ""):
+            with self.subTest(port=port):
+                self.refuse([f"https://example.org:{port}"])
+        for scheme, own in (("https", "443"), ("http", "80")):
+            with self.subTest(scheme=scheme):
+                self.refuse([f"{scheme}://localhost:{own}"])
+        for port in ("1", "80", "443", "8080", "65535"):
+            if port != "443":
+                self.assertEqual(self.origins([f"https://example.org:{port}"]), [f"https://example.org:{port}"])
+        self.assertEqual(self.origins(["http://localhost:443", "http://127.0.0.1:8080"]),
+                         ["http://localhost:443", "http://127.0.0.1:8080"])
 
     def test_up_to_eight_origins_of_up_to_255_characters(self):
         eight = [f"https://site{n}.example.org" for n in range(8)]
@@ -125,9 +189,9 @@ class ConfigTests(TempDirCase):
         self.assertEqual(self.origins(["https://example.org:80", "http://localhost:443"]),
                          ["https://example.org:80", "http://localhost:443"])
 
-    def test_a_repeat_is_refused_even_when_only_the_case_differs(self):
+    def test_a_repeat_is_refused(self):
         self.refuse(["https://example.org", "https://example.org"], "entry 2")
-        self.refuse(["https://example.org", "HTTPS://EXAMPLE.ORG"], "entry 2")
+        self.refuse(["https://example.org", "HTTPS://EXAMPLE.ORG"], "entry 2")  # refused as upper case
 
     def test_the_other_keys_still_work_and_unknown_keys_are_still_refused(self):
         config = self.load(dict(GOOD, admins=["google:1"], listing_origins=["https://example.org"]))
