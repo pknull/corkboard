@@ -243,6 +243,10 @@ markdown pages included. Hidden files, links and other types are skipped;
 Link to the pin's own files with relative addresses (`style.css`, not
 `/style.css`): the pin lives under `/<name>/`.
 
+A page written by hand in HTML, sandboxed or not, is served untouched and gets
+none of the board's [link back](#the-link-back), because the board cannot write
+into it. If such a page should have a way back, put a link of your own in it.
+
 ## The look
 
 The board serves its own theme, and a page takes it with one line in its
@@ -322,21 +326,80 @@ The page's title, description and date come from `app.json` and from nowhere
 else. Other facts about the page, such as its kind or its tags, go in
 [frontmatter](#frontmatter), which the board reads and does not show.
 
-The board writes the whole page: the pin's title as its heading, the
-`published` date under it when there is one, the rendered body, and a link
-back to the board's index. It links the board's theme and nothing else, and
+The board writes the whole page: a [link back](#the-link-back) at the top
+right, the pin's title as its heading, the `published` date under it when there
+is one, and the rendered body. It links the board's theme and nothing else, and
 has no script and no inline style, so it fits the content policy unchanged.
 Start the body's own headings at `##`: a `#` heading is a second top-level
 heading under the title.
 
 It is rendered when the board loads the pin, which it does on the first
 request after the folder changes, and kept with the pin until the next change;
-it is not rendered on every request. Who may read it is the pin's own rule,
+it is not rendered on every request (each reply only puts its link back into
+the kept page). Who may read it is the pin's own rule,
 as for its files: a page behind a code or a list of people is no more
 reachable rendered than the files beside it.
 
 A sandboxed pin's markdown is not rendered: `check` refuses a sandboxed pin
 holding a `.md` file.
+
+### The link back
+
+Every rendered markdown page, and the board's index, has a link at the top
+right that takes the visitor back where they came from. Nothing configures it:
+it follows the request's `Referer` header.
+
+| The request's `Referer` | On a markdown page | On the index |
+|---|---|---|
+| a page of another site | "Back to" and that site's host, to that address | the same |
+| another page of this board | "Back", to that address | the same |
+| none, or one that is not followed | "Back to the board", to the index | no link |
+
+"This board" is the host's `public_url`, or, when it has none, the name the
+request was made to.
+
+**How far back it goes is the referring browser's choice.** By default a
+browser sends only the origin to another origin, so a visitor from another site
+is usually returned to that site's front page, even when the two are
+subdomains of one domain. The exact page arrives when the referring site asks
+for it, for example with this on its link:
+
+```html
+<a href="https://board.example.org/post/" referrerpolicy="no-referrer-when-downgrade">the post</a>
+```
+
+A site that sends no referrer at all (`rel="noreferrer"`, or a
+`Referrer-Policy` of `no-referrer`) gets no link back, and in these cases the
+board itself leaves the browser nothing to send:
+
+- **Moving between pages of the board.** The board's own replies carry
+  `Referrer-Policy: no-referrer`, so a pin opened from the index or from
+  another pin shows "Back to the board", and the index shows no link. "Back"
+  appears only when a page asks the browser to send the address, such as a
+  link in a hand-written HTML pin with `referrerpolicy="same-origin"`.
+- **A link without the trailing slash.** `/post` redirects to `/post/`, and the
+  redirect drops the referrer. Link to `/post/`.
+- **Entering a code or signing in.** The prompt shows no link, and the page
+  reached through it has "Back to the board". A later visit from the other
+  site, by a browser that may already read the page, is followed as usual.
+
+The header is a stranger's text, so it is followed only when there is exactly
+one, on a request with no fault in its headers, and it is an absolute `http` or
+`https` address with a host and no user name or password, of at most 2,000
+characters, all printable ASCII with no space, quote (`"` or `'`), `<`, `>` or
+backslash (percent-encoded forms of these are fine and stay encoded), and not
+the address of the page being served. The link is written again from the
+address's scheme, host, port, path and query, without any `#` part. The label
+shows at most 60 characters of the host, its end when it is longer. A link to
+another site carries `rel="noreferrer"`.
+
+Because the page now differs by who asks, every markdown page and the index say
+`Vary: Referer`. A markdown page whose link follows the `Referer` is
+`Cache-Control: private, no-cache`, so no shared cache keeps it; one with the
+link to the index keeps its pin's rule (`no-cache` for a public pin,
+`private, no-cache` otherwise), and the index stays `no-store`. A page's `ETag`
+covers its link. The code prompt, the sign-in page, error pages and every other
+reply have no such link.
 
 ### Frontmatter
 
@@ -582,8 +645,9 @@ policy loads images only from the board: put the file in the pin.
 ### Limits
 
 A page is at most 256 KiB as written and 2 MiB as served, which counts the
-whole page: the rendered body and the title, date and link the board writes
-around it. A pin's markdown pages together are at most 1 MiB as written and
+whole page: the rendered body and the title and date the board writes around
+it. The link back that a reply adds, about 10 KB at the very most, is not
+counted. A pin's markdown pages together are at most 1 MiB as written and
 4 MiB as served. A page over its limit, or not UTF-8, is not rendered, and
 `check` refuses it. Containers nest as said above and emphasis 16 deep; deeper
 emphasis shows its asterisks. Where a page's links and emphasis would take
@@ -785,7 +849,7 @@ cross-origin header at all**, which is how it behaved before. Otherwise:
   `Access-Control-Allow-Credentials`, and never an origin that is not in the
   list. The index page, a pin, sign-in, the data API, an error, a refused
   method, a `404` or `405` under `/_host/`: none of them gains a cross-origin
-  header or a `Vary`.
+  header or varies by `Origin`.
 - The document, its cache headers (`no-store`) and its content type are the same
   for every visitor and every origin.
 

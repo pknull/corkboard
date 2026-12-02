@@ -83,8 +83,8 @@ frontmatter: a first line of `---`, `key: value` lines, and a closing `---`,
 which the board reads and does not show. Because a first line of `---` always
 opens a block, a page cannot begin with a horizontal rule written `---`; write
 `***`, or start with text. The board writes the whole page
-around the body: the title, the date, a link back to the index, and the theme,
-with no script and no inline style.
+around the body: a [link back](#the-link-back) at the top, the title, the date,
+and the theme, with no script and no inline style.
 
 It renders paragraphs, `#` headings, emphasis, code, links, images, lists two
 deep, blockquotes three deep, fenced code, rules, hard breaks, backslash
@@ -133,6 +133,20 @@ work it does on a page, and its tests time pages built to be slow against a
 fixed bound; it makes no promise about time. A sandboxed pin's markdown is not
 rendered. The full list, and what each refusal looks like, is in
 [Writing a pin](docs/writing-a-pin.md#markdown-pages).
+
+## The link back
+
+A rendered markdown page and the index have a link at the top right that takes
+a visitor back to the page that referred them, chosen for each request from its
+`Referer`: "Back to `<host>`" for another site, "Back" for another page of this
+board. With no usable referrer a markdown page links to the index ("Back to the
+board") and the index shows nothing. There is no setting for it. Browsers by
+default send another site only its origin, so a visitor from elsewhere usually
+returns to that site's front page; and the board's own `Referrer-Policy:
+no-referrer` means that moving between its own pages sends nothing. The page is
+still rendered once per change. Hand-written HTML pins are served untouched and
+get no link. The rules, the headers it sets and the cases where the referrer is
+lost are in [Writing a pin](docs/writing-a-pin.md#the-link-back).
 
 ## The listing of pins
 

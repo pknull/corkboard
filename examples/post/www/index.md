@@ -9,9 +9,9 @@ tags:
 ## A page written in markdown
 
 This page is `www/index.md`. The board renders it when it loads the pin and
-serves it at the pin's address, with the title and the date from `app.json`
-above it and a link back to the board below. The board's *theme* gives it its
-look: the page itself brings **no style and no script**.
+serves it at the pin's address, with a link back at the top right and the title
+and the date from `app.json` above it. The board's *theme* gives it its look:
+the page itself brings **no style and no script**.
 
 <!-- A comment like this one is left out of the page. -->
 
