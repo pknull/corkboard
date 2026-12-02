@@ -4,6 +4,7 @@ from a visitor's browser. Absent or empty, the board sends no cross-origin heade
 import http.client
 import json
 import os
+import socket
 
 from corkboard import signin
 from corkboard.__main__ import listening_line
@@ -278,6 +279,34 @@ class OriginCase(ServerCase):
             conn.close()
 
 
+    def wire(self, data):
+        """Exactly these bytes over a real socket, whatever a client library would refuse to send or
+        would tidy. The board closes the connection after its reply, so it is read to the end."""
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as sock:
+            sock.sendall(data)
+            reply = b""
+            while True:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                reply += chunk
+        head, _, body = reply.partition(b"\r\n\r\n")
+        lines = head.decode("iso-8859-1").split("\r\n")
+        status = int(lines[0].split()[1])
+        headers = {}
+        for line in lines[1:]:
+            name, _, value = line.partition(":")
+            name = name.lower()
+            headers[name] = headers[name] + "\n" + value.strip() if name in headers else value.strip()
+        return status, headers, body
+
+    def listing_request(self, *origin_lines, before=(), after=()):
+        """A GET of the listing from raw lines: `before` and `after` are header lines around the Origin ones."""
+        lines = ["GET /_host/pins.json HTTP/1.1", "Host: board.example", *before,
+                 *origin_lines, *after]
+        return ("\r\n".join(lines) + "\r\n\r\n").encode("utf-8")
+
+
 class AllowedTests(OriginCase):
     host_options = {"config": {"public_url": BASE, "admins": [], "providers": {},
                                "listing_origins": [ALLOWED, SECOND]}}
@@ -374,6 +403,50 @@ class AllowedTests(OriginCase):
     def test_one_origin_header_is_still_a_grant_through_the_raw_helper(self):
         # So that the test above fails for the two headers, not for the helper.
         self.assertEqual(self.raw(origins=[ALLOWED])[1]["access-control-allow-origin"], ALLOWED)
+
+    def test_the_wire_helper_gets_a_grant_for_one_good_origin_header(self):
+        # So that the tests below fail for the defect in the request, not for the helper.
+        status, headers, body = self.wire(self.listing_request(f"Origin: {ALLOWED}", before=["Connection: close"]))
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["access-control-allow-origin"], ALLOWED)
+        self.assertEqual(headers["vary"], "Origin")
+
+    def test_a_malformed_header_line_hiding_a_second_origin_gets_no_grant(self):
+        # The review's request: Python reads the line with the space in its name as the start of the body,
+        # so it sees one Origin, the first, and not the one after it.
+        request = self.listing_request(f"Origin: {ALLOWED}", "Bad Header: x", "Origin: https://evil.test",
+                                       before=["Connection: close"])
+        status, headers, body = self.wire(request)
+        self.assertEqual(status, 200)
+        self.assertNotIn("access-control-allow-origin", headers)
+        self.assertEqual(cross_origin_headers(headers), ["vary"])
+        self.assertEqual(headers["vary"], "Origin")
+        # Everything else about the reply is what a good request gets.
+        good = self.wire(self.listing_request(f"Origin: {ALLOWED}", before=["Connection: close"]))
+        self.assertEqual(body, good[2])
+        self.assertEqual(headers["content-type"], good[1]["content-type"])
+        self.assertEqual(headers["cache-control"], good[1]["cache-control"])
+
+    def test_any_request_the_parser_found_a_defect_in_gets_no_grant(self):
+        for name, lines in (
+            ("a line with no colon after the origin", [f"Origin: {ALLOWED}", "nocolon"]),
+            ("a line with no colon before the origin", ["nocolon", f"Origin: {ALLOWED}"]),
+            ("a space before a colon after the origin", [f"Origin: {ALLOWED}", "Other : x"]),
+            ("a space before a colon before the origin", ["Other : x", f"Origin: {ALLOWED}"]),
+            ("a malformed line between two origins", [f"Origin: {ALLOWED}", "Bad Header: x", f"Origin: {ALLOWED}"]),
+        ):
+            with self.subTest(name):
+                status, headers, body = self.wire(self.listing_request(*lines, before=["Connection: close"]))
+                self.assertEqual(status, 200)
+                self.assertNotIn("access-control-allow-origin", headers)
+                self.assertEqual(cross_origin_headers(headers), ["vary"])
+
+    def test_a_defective_head_request_gets_no_grant_either(self):
+        request = self.listing_request(f"Origin: {ALLOWED}", "Bad Header: x", "Origin: https://evil.test",
+                                       before=["Connection: close"]).replace(b"GET", b"HEAD", 1)
+        status, headers, body = self.wire(request)
+        self.assertEqual((status, body), (200, b""))
+        self.assertEqual(cross_origin_headers(headers), ["vary"])
 
     def test_a_very_long_origin_header_gets_no_grant(self):
         for origin in (ALLOWED + "a" * 300, ALLOWED + "a" * 5000, "https://" + "a" * 20000, ALLOWED + "a" * 70000):

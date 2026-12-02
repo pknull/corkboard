@@ -713,7 +713,9 @@ class Handler(BaseHTTPRequestHandler):
             if self.host.listing_origins:
                 reply.vary("Origin")
                 sent = self.headers.get_all("Origin") or []
-                if len(sent) == 1 and sent[0] in self.host.listing_origins:  # exactly equal, and said once
+                # Exactly equal, and said once. A request the header parser recorded a defect in may hide
+                # a second Origin in what it took for the body, so it is granted nothing.
+                if len(sent) == 1 and not self.headers.defects and sent[0] in self.host.listing_origins:
                     reply.with_header("Access-Control-Allow-Origin", sent[0])
             raise reply
         if rest.startswith("enter/"):
