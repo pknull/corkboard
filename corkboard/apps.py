@@ -15,10 +15,13 @@ and a folder that cannot be loaded for any reason becomes an app with an error;
 it never raises into a request.
 
 The listing of the board's listed pins (Registry.listing) is the JSON twin of
-the index page. It is built from what each folder was loaded with, and kept
-until a listed pin is loaded again, added, removed or changed: a request builds
-nothing. Every listed pin gives the frontmatter fields of its front page, as
-public as its title, whoever may read the pin.
+the index page. It is built from what each folder was loaded with and kept while
+the same pins are listed in the same order at the same public address: the first
+request after any change serialises it again, and every other request is given
+the kept bytes. (A folder that changed is loaded, and its markdown rendered, by
+the request that finds it changed, as for any page.) Every listed pin gives the
+frontmatter fields of its front page, as public as its title, whoever may read
+the pin.
 
 A markdown page, www/x.md, is rendered when its folder is loaded and kept with
 the app as the complete page www/x.html would have been: the registry already
@@ -48,12 +51,15 @@ MAX_SKIP_LINES = 10
 MAX_MARKDOWN_BYTES = 1024 * 1024  # a pin's markdown pages together, as written
 MAX_RENDERED_BYTES = 4 * 1024 * 1024  # and as rendered, which is kept in memory
 MARKDOWN = ".md"
-# One listed pin's entry in the JSON listing, at its largest: a 32-character name, a public address of
-# a 265-character host name (a DNS name is at most 253 characters), an 80-character title, a
-# 200-character description and 12 fields, each a 32-character key and a list of 32 items of 64
-# characters (a text is at most 200, so a list is the larger), every character four bytes of UTF-8.
-# That is 99.1 KiB; a test builds it.
-MAX_LISTING_BYTES_PER_PIN = 100 * 1024
+# One listed pin's entry in the JSON listing, at its largest, in bytes. It is a bound that holds and
+# nothing here enforces: the limits on each part do. A 32-character name; a public address of 255
+# characters, at most six bytes each in JSON (a control character is written \u00XX), then "/", the
+# name and "/"; an 80-character title and a 200-character description of four-byte characters; a date
+# and an access word; and the fields, from a frontmatter block of at most 4096 bytes: each of its 4089
+# bytes between the fences gives at most two bytes of JSON (a backslash is written \\), and a list of 32
+# items adds 30 more than a text, so at most 8538 bytes of fields. A document lists any number of pins.
+# tests/test_listing.py (SizeTests) builds the entry and measures it.
+MAX_LISTING_BYTES_PER_PIN = 11315
 SERVABLE_PATH = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*\Z")
 
 CONTENT_TYPES = {

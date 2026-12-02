@@ -5,10 +5,11 @@ import contextlib
 import html
 import io
 import json
+import os
 import re
 import time
 
-from corkboard import apps
+from corkboard import apps, markdown, signin
 from corkboard.__main__ import main
 from tests.support import TempDirCase, write_app
 from tests.test_server import ServerCase
@@ -347,42 +348,78 @@ class WhenItIsBuiltTests(ListingCase):
 
 
 class SizeTests(TempDirCase):
-    wide = "\U0001f600"
+    """The most one pin's entry in the listing can come to, in bytes, built and measured. Nothing
+    enforces it: the limits on a name, an address, a title, a description and a frontmatter block do."""
 
-    def worst(self, name="w" * 32, count=1):
-        """A pin with everything at its limit and every character four bytes of UTF-8: twelve fields,
-        each a list of 32 items of 64 characters."""
-        lines = []
-        for n in range(12):
-            lines.append(f"{chr(ord('a') + n) * 32}:")
-            lines += [f"  - {self.wide * 64}"] * 32
-        for number in range(count):
-            write_app(self.apps, name if count == 1 else f"pin{number}",
-                      {"title": self.wide * 80, "description": self.wide * 200, "listed": True,
-                       "published": "2026-12-01"}, {"index.md": block(*lines)})
+    wide = "\U0001f600"  # four bytes of UTF-8
+    # The fields of the largest `fields` object a 4096-byte block can give. Each byte of the block
+    # becomes at most two bytes of JSON (a backslash is written \\), and a list of 32 items
+    # adds 30 more than a text does; found by searching every combination of up to 12 texts and lists,
+    # which gives these shapes, as (items, characters in each).
+    SHAPES = [(31, 22), (32, 20), (32, 64)] + [(32, 1)] * 9
 
-    def test_the_worst_case_pin_fits_the_stated_bound(self):
-        self.worst()
-        registry = apps.Registry(self.apps, check_interval=0)
-        public = "https://" + "h" * 250 + ".example"
-        body = registry.listing(public)
-        document = json.loads(body)
-        fields = document["pins"][0]["fields"]
-        self.assertEqual(len(fields), 12)
-        self.assertTrue(all(len(items) == 32 for items in fields.values()))
-        self.assertLessEqual(len(body), apps.MAX_LISTING_BYTES_PER_PIN)
-        self.assertGreater(len(body), apps.MAX_LISTING_BYTES_PER_PIN * 0.95)  # the bound is not a loose one
+    def worst_block(self):
+        lines = [f"{chr(ord('a') + number)}:[" + ",".join(["\\" * width] * items) + "]"
+                 for number, (items, width) in enumerate(self.SHAPES)]
+        return "---\n" + "\n".join(lines) + "\n---\n\nBody.\n"
 
-    def test_the_worst_case_of_twelve_long_texts_is_smaller_still(self):
-        lines = [f"{chr(ord('a') + n) * 32}: {self.wide * 200}" for n in range(12)]
+    def worst_address(self):
+        """The longest public address the host accepts, 255 characters, written with the characters that
+        take the most bytes in JSON: a control character is written \\u00XX, six bytes."""
+        return "https://" + "\x01" * (255 - len("https://"))
+
+    def worst_entry(self):
         write_app(self.apps, "w" * 32, {"title": self.wide * 80, "description": self.wide * 200, "listed": True,
-                                         "published": "2026-12-01"}, {"index.md": block(*lines)})
-        body = apps.Registry(self.apps, check_interval=0).listing("https://" + "h" * 250 + ".example")
-        self.assertLess(len(body), 16 * 1024)
+                                         "published": "2026-12-01", "read": "people"},
+                  {"index.md": self.worst_block()})
+        registry = apps.Registry(self.apps, check_interval=0)
+        document = json.loads(registry.listing(self.worst_address()))
+        entry = document["pins"][0]
+        return registry, entry, json.dumps(entry, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+    def test_the_worst_block_is_the_largest_block_and_fits(self):
+        text = self.worst_block()
+        written = text.split("\n\nBody.")[0]
+        self.assertEqual(len(written.encode("utf-8")), markdown.MAX_FRONTMATTER_BYTES)
+        rendered = markdown.render(text.encode("utf-8"))
+        self.assertEqual([len(value) for _, value in rendered.fields], [items for items, _ in self.SHAPES])
+
+    def test_the_worst_address_is_one_the_host_accepts(self):
+        path = os.path.join(self.root, "host.json")
+        with open(path, "w") as handle:
+            json.dump({"public_url": self.worst_address()}, handle)
+        self.assertEqual(signin.load_config(path, None)["public_url"], self.worst_address())
+        self.assertEqual(len(self.worst_address()), 255)
+
+    def test_the_worst_entry_is_the_stated_bound(self):
+        _, entry, text = self.worst_entry()
+        self.assertEqual(len(entry["fields"]), 12)
+        self.assertEqual(len(entry["title"]), 80)
+        self.assertEqual(len(entry["description"]), 200)
+        self.assertEqual(len(text.encode("utf-8")), apps.MAX_LISTING_BYTES_PER_PIN)
+
+    def test_the_fields_of_the_worst_entry_are_the_most_a_block_can_give(self):
+        _, entry, _ = self.worst_entry()
+        fields = json.dumps(entry["fields"], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        # 2 bytes of JSON for each of the 4089 bytes between the fences, 30 more for each of 12 lists of 32
+        # items, less the one the 31-item list falls short, the last comma, and the two braces
+        self.assertEqual(len(fields), 2 * (4096 - 7) + 12 * 30 - 1 - 1 + 2)
+
+    def test_a_different_worst_case_is_smaller(self):
+        # twelve texts of 200 backslashes, the other way to fill twelve fields, give less
+        lines = [f"{chr(ord('a') + n)}: " + "\\" * 200 for n in range(12)]
+        write_app(self.apps, "w" * 32, {"title": self.wide * 80, "description": self.wide * 200, "listed": True,
+                                         "published": "2026-12-01"},
+                  {"index.md": "---\n" + "\n".join(lines) + "\n---\n"})
+        body = apps.Registry(self.apps, check_interval=0).listing(self.worst_address())
+        self.assertLess(len(body), apps.MAX_LISTING_BYTES_PER_PIN)
 
     def test_a_hundred_worst_case_pins_stay_under_a_hundred_bounds(self):
-        self.worst(count=100)
-        body = apps.Registry(self.apps, check_interval=0).listing("https://board.example")
+        for number in range(100):
+            write_app(self.apps, f"pin{number}", {"title": self.wide * 80, "description": self.wide * 200,
+                                                  "listed": True, "published": "2026-12-01"},
+                      {"index.md": self.worst_block()})
+        body = apps.Registry(self.apps, check_interval=0).listing(self.worst_address())
         self.assertLess(len(body), 100 * apps.MAX_LISTING_BYTES_PER_PIN)
 
 

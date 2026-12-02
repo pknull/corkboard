@@ -308,7 +308,9 @@ class ReadingTests(TempDirCase):
         started = time.monotonic()
         problem = refusal("---\n" + "-" * 200000 + "\n---\n")
         self.assertLess(time.monotonic() - started, 2)
-        self.assertTrue([n for n, _ in problem.problems if n == 2])
+        self.assertEqual([n for n, _ in problem.problems], [1])  # over the size limit: the one problem
+        problem = refusal("---\n" + "-" * 3000 + "\n---\n")  # within it: a key that is not one, on line 2
+        self.assertEqual([n for n, _ in problem.problems], [2])
 
     def test_a_file_of_many_blocks_of_dashes_is_quick(self):
         started = time.monotonic()
@@ -318,14 +320,14 @@ class ReadingTests(TempDirCase):
 
     def test_a_block_of_many_bad_lines_lists_a_bounded_number(self):
         started = time.monotonic()
-        problem = refusal("---\n" + "no colon here\n" * 15000 + "---\n")
+        problem = refusal("---\n" + "no\n" * 1300 + "---\n")  # 3.9 KB: within the size limit, 1300 faults
         self.assertLess(time.monotonic() - started, 5)
         self.assertEqual(len(problem.problems), markdown.MAX_FINDINGS)
-        self.assertEqual(problem.count, 15000)
+        self.assertEqual(problem.count, 1300)
 
     def test_a_block_that_is_very_long_in_good_lines_is_refused_at_thirteen(self):
-        problem = refusal("---\n" + "".join(f"k{n}: v\n" for n in range(5000)) + "---\n")
-        self.assertEqual([n for n, _ in problem.problems if n < 5002], [14])
+        problem = refusal("---\n" + "".join(f"k{n}: v\n" for n in range(450)) + "---\n")  # within the size limit
+        self.assertEqual([n for n, _ in problem.problems], [14])
 
 
 class LoadedTests(TempDirCase):
@@ -437,13 +439,16 @@ class ListReadingTests(TempDirCase):
         self.assertEqual(sorted({n for n, _ in problem.problems}), [3, 4, 5, 6])
 
     def test_too_many_items_is_said_once_and_not_for_every_line(self):
-        problem = refusal(block("tags:", *[f"  - t{n}" for n in range(5000)]))
+        problem = refusal(block("tags:", *[f"  - t{n}" for n in range(400)]))  # within the size limit
         self.assertEqual([n for n, m in problem.problems if "32" in m], [35])
+        self.assertEqual(problem.count, 1)
 
     def test_a_very_long_inline_list_is_refused_quickly(self):
         started = time.monotonic()
         problem = refusal(block("tags: [" + "a," * 100000 + "a]"))
         self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual([n for n, _ in problem.problems], [1])  # over the size limit
+        problem = refusal(block("tags: [" + "a," * 1500 + "a]"))  # within it: over the 32 items
         self.assertTrue([n for n, _ in problem.problems if n == 2])
 
     def test_a_very_long_unclosed_list_is_refused_quickly(self):
@@ -756,3 +761,88 @@ class FailsClosedCheckTests(TempDirCase):
         folder = write_app(self.apps, "post", POST, {"index.md": "***\n\nA paragraph.\n\n---\n\nMore.\n"})
         code, out, err = self.run_check(folder)
         self.assertEqual(code, 0, err)
+
+
+def padded(size, *lines):
+    """A page whose block, from the opening --- through the closing ---, is exactly `size` bytes
+    of UTF-8, the lines given and blank lines (which the block ignores) to make up the rest."""
+    head = "---\n" + "".join(line + "\n" for line in lines)
+    tail = "---"
+    blanks = size - len((head + tail).encode("utf-8"))
+    assert blanks >= 0, (size, blanks)
+    return head + "\n" * blanks + tail + "\nBody.\n"
+
+
+class BlockSizeTests(ServerCase):
+    """The whole block, the opening --- through the closing ---, is at most 4096 bytes of UTF-8,
+    counted before any field is read; over that it is malformed and the page is refused."""
+
+    def test_the_limit_is_4096_bytes(self):
+        self.assertEqual(markdown.MAX_FRONTMATTER_BYTES, 4096)
+
+    def test_a_block_of_exactly_the_limit_is_read(self):
+        rendered = render(padded(4096, "kind: essay"))
+        self.assertEqual(list(rendered.fields), [("kind", "essay")])
+
+    def test_a_block_one_byte_over_is_refused_naming_line_one_and_the_limit(self):
+        problem = refusal(padded(4097, "kind: essay"))
+        self.assertEqual([n for n, _ in problem.problems], [1])
+        self.assertIn("4096", problem.problems[0][1])
+        self.assertIn("line 1", str(problem))
+
+    def test_the_count_is_in_bytes_and_not_characters(self):
+        four = "\U0001f600"  # four bytes of UTF-8
+        lines = [f"k{n}: [" + ", ".join([four * 64] * 8) + "]" for n in range(3)]  # fields of the allowed shape
+        text = "---\n" + "\n".join(lines) + "\n---\nBody.\n"
+        written = text.split("\nBody.")[0]  # the block, fence to fence
+        self.assertLess(len(written), 4096)  # fewer than 4096 characters
+        self.assertGreater(len(written.encode("utf-8")), 4096)  # more than 4096 bytes
+        self.assertIn("4096", refusal(text).problems[0][1])
+
+    def test_the_fences_and_their_trailing_spaces_count(self):
+        # "---  ", 4084 blank lines, "---   ": 5 + 4084 + 1 + 6 = 4096 bytes with the line breaks between them
+        fits = "---  \n" + "\n" * 4084 + "---   \nBody.\n"
+        self.assertEqual(list(render(fits).fields), [])
+        self.assertIn("4096", refusal("---  \n" + "\n" * 4085 + "---   \nBody.\n").problems[0][1])
+
+    def test_it_is_checked_before_fields_or_problems_are_gathered(self):
+        # Fifteen thousand bad lines would each be a problem; over the limit there is the one.
+        problem = refusal("---\n" + "no colon here\n" * 15000 + "---\n")
+        self.assertEqual(problem.count, 1)
+        self.assertEqual([n for n, _ in problem.problems], [1])
+        # and a block that is both over the limit and never closed says the limit, once
+        problem = refusal("---\n" + "k: v\n" * 5000)
+        self.assertEqual(problem.count, 1)
+        self.assertIn("4096", problem.problems[0][1])
+
+    def test_a_block_over_the_limit_is_refused_quickly_whatever_it_holds(self):
+        started = time.monotonic()
+        for text in ("---\n" + "-" * 200000 + "\n---\n", "---\n" + "\u00e9" * 100000, "---\n" + "\n" * 250000,
+                     "---\n" + "tags:\n" + "  - a\n" * 40000 + "---\n"):
+            self.assertIn("4096", refusal(text).problems[0][1])
+        self.assertLess(time.monotonic() - started, 2)
+
+    def test_a_block_over_the_limit_is_refused_by_an_unchecked_load(self):
+        write_app(self.apps, "post", {"title": "Post", "listed": True}, {"index.md": padded(4097, "kind: essay")})
+        self.assertEqual(self.get("/post/")[0], 503)
+        self.assertEqual(json.loads(self.get("/_host/pins.json")[2]), {"pins": []})
+        app = apps.load("post", os.path.join(self.apps, "post"), lambda line: None)
+        self.assertIn("www/index.md", app.error)
+        self.assertIn("4096", app.error)
+
+    def test_a_block_at_the_limit_loads_and_is_listed(self):
+        write_app(self.apps, "post", {"title": "Post", "listed": True}, {"index.md": padded(4096, "kind: essay")})
+        self.assertEqual(self.get("/post/")[0], 200)
+        self.assertEqual(json.loads(self.get("/_host/pins.json")[2])["pins"][0]["fields"], {"kind": "essay"})
+
+    def test_check_refuses_a_block_over_the_limit(self):
+        folder = write_app(self.apps, "other", POST, {"index.md": padded(4097, "kind: essay")})
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(["check", folder])
+        self.assertEqual(code, 1)
+        self.assertRegex(err.getvalue(), r"PROBLEM: www/index\.md: .*line 1: .*4096")
+
+    def test_a_long_body_after_a_block_at_the_limit_is_not_part_of_the_block(self):
+        rendered = render(padded(4096, "kind: essay").replace("Body.\n", "Words. " * 5000))
+        self.assertEqual(list(rendered.fields), [("kind", "essay")])

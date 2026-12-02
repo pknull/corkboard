@@ -32,7 +32,9 @@ one line for each item, two or more spaces, "- " and the item. A quoted item
 runs to the next quote of the same kind, with no escapes, and is how an item
 holds a comma or a bracket. A page whose first line is --- and whose block is not what the board reads (a
 bad key, a repeated key, an empty or too long value, a nested list, a mapping,
-a key that belongs in app.json, too many fields, no closing line) is refused,
+a key that belongs in app.json, too many fields, no closing line, or a block
+longer than MAX_FRONTMATTER_BYTES, counted from the opening --- to the closing
+---, which is checked first) is refused,
 not rendered: render raises BadFrontmatter, and the board treats the pin as it
 treats one with a broken manifest. Nothing of such a block ever reaches a page.
 So a page cannot begin with a thematic break written ---: write it *** or ___,
@@ -79,6 +81,7 @@ MAX_ABBREVIATIONS = 100
 MAX_ABBREVIATION = 64
 MAX_ABBREVIATION_TITLE = 200
 MAX_FINDINGS = 100
+MAX_FRONTMATTER_BYTES = 4096  # the whole block, opening --- through closing ---, as UTF-8
 MAX_FIELDS = 12  # frontmatter fields on a page
 MAX_FIELD_VALUE = 200  # characters in one field's value
 MAX_LIST_ITEMS = 32  # items in a field that is a list
@@ -1555,6 +1558,18 @@ def _frontmatter(lines):
     saying so. One pass: every line is looked at once."""
     if not lines or lines[0].rstrip(" \t") != "---":
         return [], 0, []
+    # The size comes first, before any field is read or any problem kept. The block is the lines
+    # from the opening --- through the closing ---, a line break between lines counting one byte.
+    # A line of n characters is at least n bytes, so a long one need not be encoded to be over.
+    size = len(lines[0].encode("utf-8"))
+    for text in lines[1:]:
+        size += 1 + (len(text) if size + 1 + len(text) > MAX_FRONTMATTER_BYTES else len(text.encode("utf-8")))
+        if size > MAX_FRONTMATTER_BYTES:
+            return [], 0, [(1, f"the frontmatter block that starts here is longer than {MAX_FRONTMATTER_BYTES} "
+                               "bytes, from the opening --- to the closing ---, or is never closed: shorten it, "
+                               "and end it with a line holding only ---")]
+        if text.rstrip(" \t") == "---":
+            break
     fields, lines_of, problems = [], {}, []
     too_many = False
     pending = None  # the key with nothing after its colon whose items are being read
