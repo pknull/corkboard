@@ -91,8 +91,10 @@ indented code and character references show as the text written, and `check`
 refuses the page and names the line, as it does for a page starting with
 frontmatter (a `---` line, then a `key:` line, bare or quoted). A link or image
 may go only to `http:`, `https:`, `mailto:` (links only), this site, or a file
-in the pin, and a relative path may not be percent-encoded (the board decodes
-nothing); any other address shows as text and is refused.
+in the pin, written as the path the board serves: a relative path may not be
+percent-encoded (the board decodes nothing) or hold a `.` or `..` segment, an
+empty segment or a trailing slash; any other address shows as text and is
+refused.
 
 `put` runs `check`. A folder placed some other way is not checked: each of
 those constructs is then served as the text written, never as markup, but an

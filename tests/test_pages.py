@@ -127,6 +127,26 @@ class LoadTests(TempDirCase):
         self.assertEqual(len([p for p in problems if "an image address that is not allowed" in p]), 2, problems)
         self.assertNotIn("<img", app.pages["index.html"].body.decode())
 
+    def test_a_path_the_server_would_not_serve_as_written_is_an_address_problem_for_check(self):
+        # The board serves the exact path asked for. A browser keeps a trailing slash and an empty segment
+        # and the checker once read a.png/. as a.png, a file the board answers 404 for at /post/a.png/.
+        files = {"a.png": b"P", "img/a.png": b"P", "index.html": "x"}
+        refused = ["a.png/.", "a.png/x/..", "./a.png", "img/../a.png", "img//a.png", "a.png/"]
+        for number, written in enumerate(refused):
+            for form in ("![a](%s)", "[a](%s)"):
+                with self.subTest(form % written):
+                    write_app(self.apps, f"p{number}{len(form)}", POST, dict(files, **{"notes.md": form % written}))
+                    app, _ = load(self.apps, f"p{number}{len(form)}")
+                    problems = check_pages(app)
+                    self.assertEqual(len([p for p in problems if "that is not allowed" in p]), 1, problems)
+                    self.assertNotIn("<img", app.pages["notes.html"].body.decode())
+                    self.assertNotIn("<a href=\"%s" % written, app.pages["notes.html"].body.decode())
+        for number, written in enumerate(["a.png", "img/a.png"]):
+            with self.subTest(written):
+                write_app(self.apps, f"ok{number}", POST, dict(files, **{"notes.md": f"![a]({written})"}))
+                app, _ = load(self.apps, f"ok{number}")
+                self.assertEqual(check_pages(app), [])
+
     def test_a_pins_markdown_is_capped_in_total(self):
         size = markdown.MAX_SOURCE_BYTES - 10
         files = {"index.md": "x"}
@@ -324,8 +344,8 @@ class CheckTests(TempDirCase):
         self.assertIn("app.json", err)
 
     def test_an_image_the_pin_does_not_hold_is_a_problem(self):
-        folder = write_app(self.apps, "post", POST, {"notes/index.md": "![a](a.png)\n\n![b](../b.png)",
-                                                     "index.html": "x", "b.png": b"PNG"})
+        folder = write_app(self.apps, "post", POST, {"notes/index.md": "![a](a.png)\n\n![b](b.png)",
+                                                     "index.html": "x", "notes/b.png": b"PNG"})
         code, _, err = self.run_check(folder)
         self.assertEqual(code, 1)
         self.assertIn("PROBLEM: www/notes/index.md: these images name files the pin does not serve\n", err)

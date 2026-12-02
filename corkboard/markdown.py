@@ -27,7 +27,8 @@ that stays inside the pin or names a path on the site (/...). An image may use
 the same, except mailto:. Anything else, including javascript:, data:,
 protocol-relative addresses, backslashes, control characters, a scheme hidden
 in a relative address, a % in a relative path (the board decodes nothing),
-and .. that climbs out of the pin, leaves the link or
+and a relative path with a . or .. segment, an empty segment or a trailing
+slash (the board serves exactly the path it is asked for), leaves the link or
 image as the text written. An image from another site is rendered but reported:
 the board's content policy does not load it.
 
@@ -200,10 +201,11 @@ def document(title, published, body):
 def address(raw, image=False, page="index.md"):
     """The attribute value an address becomes, or None if it is not allowed.
 
-    raw has had its backslash escapes resolved. page is the markdown file's
-    path under www/, which relative addresses are read from. A relative
-    address is the path the board will be asked for: its path part may not hold
-    a %, because the board decodes nothing."""
+    raw has had its backslash escapes resolved. A relative address is the path
+    the board will be asked for, written as the board serves it: its path part
+    may not hold a %, because the board decodes nothing, nor a . or .. segment,
+    an empty segment or a trailing slash. An address that is only a ?query or
+    a #fragment stays on the current page. page is kept for the caller."""
     if UNSAFE_IN_ADDRESS.search(raw) or CHARACTER_REFERENCE.search(raw):
         return None  # a character reference is not decoded, so the address would not be what was meant
     url = raw.replace(" ", "%20")
@@ -229,14 +231,10 @@ def address(raw, image=False, page="index.md"):
         # The board serves the exact path it was asked for and decodes none of it, so a path written
         # with %61 for a is a different file than the one named, and a 404. Write the characters.
         return None
-    height = page.count("/") + 1  # the pin's own folder, then the page's folders
-    for segment in path.split("/"):
-        if segment == "..":
-            height -= 1
-            if height < 1:
-                return None
-        elif segment != ".":
-            height += 1
+    if path and any(segment in ("", ".", "..") for segment in path.split("/")):
+        # The board serves the exact path it was asked for, and it serves no folder, so the address
+        # must be the path itself: a . or .. segment, an empty one (//) or a trailing slash is a 404.
+        return None
     return url
 
 

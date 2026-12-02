@@ -404,14 +404,16 @@ the page and names the line:
 
 A link may go to `http:`, `https:` or `mailto:`, to a path on this site
 (`/other-pin/`), or to a relative address inside the pin (`notes.html`,
-`../index.html` from a page in a folder). An image may use the same, except
-`mailto:`. Anything else is shown as the text written and refused by `check`:
-`javascript:`, `data:` and every other scheme, an address starting `//`, one
-holding a backslash, a control character or a character reference, a relative
-address whose `..` climbs out of the pin, and a relative address whose path
-holds a `%`. The board decodes nothing in a path, so `%61.png` asks for a file
-named `%61.png`, not `a.png`: write the character. (A `?query` or `#fragment`
-may hold a `%`.)
+`img/a.png`), written as the path the board serves. An image may use the same,
+except `mailto:`. Anything else is shown as the text written and refused by
+`check`: `javascript:`, `data:` and every other scheme, an address starting
+`//`, one holding a backslash, a control character or a character reference,
+a relative path with a `.` or `..` segment (`./a.png`, `img/../a.png`), an
+empty segment (`img//a.png`) or a trailing slash (`a.png/`), and a relative
+path that holds a `%`. The board serves exactly the path it is asked for and
+decodes nothing, so `%61.png` asks for a file named `%61.png`, not `a.png`,
+and `a.png/` is a 404: write the path itself. (An address that is only a
+`#fragment` or a `?query` stays on the page, and either may hold a `%`.)
 
 An image shows a file in the pin's folder as it is; the board resizes nothing.
 `check` refuses a page whose image names a file the pin does not serve. An

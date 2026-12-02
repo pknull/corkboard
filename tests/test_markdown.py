@@ -252,20 +252,30 @@ ADDRESSES = [
     ("HTTPS://EXAMPLE.ORG/", False, "index.md", "HTTPS://EXAMPLE.ORG/"),
     ("mailto:someone@example.org", False, "index.md", "mailto:someone@example.org"),
     ("photo.jpg", True, "index.md", "photo.jpg"),
-    ("./img/photo.jpg", True, "index.md", "./img/photo.jpg"),
+    ("img/photo.jpg", True, "index.md", "img/photo.jpg"),
     ("#frag", False, "index.md", "#frag"),
     ("?q=1", False, "index.md", "?q=1"),
     ("", False, "index.md", ""),
     ("/other-pin/", False, "index.md", "/other-pin/"),
     ("/_host/theme.css", False, "index.md", "/_host/theme.css"),
-    ("../index.html", False, "notes/a.md", "../index.html"),
-    ("./a/../b.html", False, "index.md", "./a/../b.html"),
+    ("a/b.html", False, "notes/a.md", "a/b.html"),
     ("a b.html", False, "index.md", "a%20b.html"),
     ("a.html?q=%41#x%20y", False, "index.md", "a.html?q=%41#x%20y"),
     ("/other-pin/a%20b", False, "index.md", "/other-pin/a%20b"),
     ("https://example.org/a%20b", False, "index.md", "https://example.org/a%20b"),
     ('a"onmouseover="x', False, "index.md", 'a"onmouseover="x'),
     ("../index.html", False, "index.md", None),
+    # Only the text of a path the server serves: no . or .. segment, no empty segment, no trailing slash.
+    ("../index.html", False, "notes/a.md", None),
+    ("./a/../b.html", False, "index.md", None),
+    ("./a.png", True, "index.md", None),
+    ("a.png/.", True, "index.md", None),
+    ("a.png/x/..", True, "index.md", None),
+    ("img/../a.png", True, "index.md", None),
+    ("img//a.png", True, "index.md", None),
+    ("a.png/", True, "index.md", None),
+    ("a.html?x=./..#/", False, "index.md", "a.html?x=./..#/"),
+    ("a.png", True, "index.md", "a.png"),
     ("../../x", False, "notes/a.md", None),
     ("mailto:a@example.org", True, "index.md", None),
     ("a\x01b", False, "index.md", None),
@@ -299,6 +309,23 @@ RAW_HTML = ["<img src=x onerror=alert(1)>", "<img src=x onerror=alert(1)", "<scr
             "<iframe src=x></iframe>", "<style>*{}</style>", "<svg/onload=alert(1)>"]
 
 
+def bad_address(attribute, value):
+    """Why an href or src value is not one a page may carry, or None. Written here, not taken from the
+    renderer's address(): allowed are http: and https: addresses, mailto: in an href only, a site path
+    starting with one /, a relative path with no scheme, and a #fragment or ?query."""
+    if re.search(r"[\x00-\x20\x7f-\x9f\\]", value):
+        return "a space, control character or backslash"
+    if ":" in re.split(r"[/?#]", value, maxsplit=1)[0]:  # text a browser reads as a scheme
+        if re.match(r"(?i)https?://[^/?#]", value):
+            return None
+        if attribute == "href" and re.match(r"(?i)mailto:.", value):
+            return None
+        return "a scheme that is not allowed"
+    if value.startswith("//"):
+        return "a protocol-relative address"
+    return None  # /path, a relative path, #fragment, ?query or empty
+
+
 class _Outside(HTMLParser):
     """What a rendered body holds that is not an allowed element, an allowed
     attribute of it, or text and tags free of stray angle brackets. The
@@ -319,6 +346,8 @@ class _Outside(HTMLParser):
                 self.problems.append(f"attribute {name} on <{tag}>")
             if value is None:
                 self.problems.append(f"attribute {name} without a value on <{tag}>")
+            elif name in ("href", "src") and (why := bad_address(name, value)):
+                self.problems.append(f"{name} {value!r} on <{tag}> is {why}")
         written = self.get_starttag_text()  # the attribute values as written: a bracket in one is escaped
         if written.count("<") != 1 or written.count(">") != 1:
             self.problems.append(f"an angle bracket inside the tag {written!r}")
@@ -414,6 +443,27 @@ class SafetyTests(unittest.TestCase):
                 self.assertNotIn("<script", body)
                 self.assertNotIn("onmouseover=", re.sub(r'"[^"]*"', '""', body))
                 self.assertNotIn("onerror=", re.sub(r'"[^"]*"', '""', body))
+
+    def test_the_safety_assertion_checks_the_values_of_href_and_src(self):
+        # The assertion itself must fail on a bad address, or a renderer that let one through would pass.
+        refused = ['<a href="javascript:alert(1)">x</a>', '<a href="JaVaScRiPt:alert(1)">x</a>',
+                   '<a href="java&#115;cript:alert(1)">x</a>', '<a href="data:text/html;base64,PHNjcmlwdD4=">x</a>',
+                   '<a href="vbscript:msgbox">x</a>', '<a href="file:///etc/passwd">x</a>', '<a href="//evil.example/">x</a>',
+                   '<a href="/\\evil.example/">x</a>', '<a href="https:evil.example">x</a>', '<a href="https://">x</a>',
+                   '<a href="a:b">x</a>', '<a href=" javascript:alert(1)">x</a>', '<a href="a\tb">x</a>',
+                   '<img src="mailto:a@example.org" alt="">', '<img src="data:image/png;base64,iVBORw0KGgo=" alt="">',
+                   '<img src="javascript:alert(1)" alt="">', '<a href="ftp://example.org/">x</a>']
+        for body in refused:
+            with self.subTest(body):
+                self.assertTrue(outside_the_allowed(body), body)
+        allowed = ['<a href="https://example.org/x?y=1#z">x</a>', '<a href="HTTP://example.org">x</a>',
+                   '<a href="mailto:a@example.org">x</a>', '<a href="/other-pin/">x</a>', '<a href="notes/a.html">x</a>',
+                   '<a href="#frag">x</a>', '<a href="?q=1">x</a>', '<a href="">x</a>', '<a href="a/b:c">x</a>',
+                   '<img src="a%20b.png" alt="">', '<img src="https://example.org/a.png" alt="">',
+                   '<a href="a.html?q=a:b#x">x</a>']
+        for body in allowed:
+            with self.subTest(body):
+                self.assertEqual(outside_the_allowed(body), [], body)
 
     def test_only_chosen_elements_and_attributes(self):
         sources = [row[1] for row in CASES + FINDINGS] + HOSTILE + RAW_HTML
@@ -606,9 +656,9 @@ class ReportTests(unittest.TestCase):
                                       "blockquotes": 1, "code blocks": 1, "rules": 1, "abbreviations": 1})
 
     def test_images_in_the_pin_are_named_for_the_checker(self):
-        got = render(b"![a](img/a.png) ![b](https://example.org/b.png) ![c](/other/c.png)\n\n![d](../d.png)",
+        got = render(b"![a](img/a.png) ![b](https://example.org/b.png) ![c](/other/c.png)\n\n![d](d.png)",
                      page="notes/x.md")
-        self.assertEqual(got.images, [(1, "notes/img/a.png"), (3, "d.png")])
+        self.assertEqual(got.images, [(1, "notes/img/a.png"), (3, "notes/d.png")])
 
     def test_findings_name_their_line(self):
         got = render(b"a\n\nb <span>\n\n> c\n> [x](javascript:y)")
