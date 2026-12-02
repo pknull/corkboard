@@ -78,9 +78,11 @@ A file `www/x.md` is a page written in markdown. The board renders it with
 its own small renderer, standard library only, and serves it at the address
 `www/x.html` would have; `www/index.md` is the front page. The `.md` file
 itself is not served, and `x.md` beside `x.html` is refused. The page's title,
-description and date come from `app.json`; a file starting with frontmatter is
-refused. The board writes the whole page around the body: the title, the date,
-a link back to the index, and the theme, with no script and no inline style.
+description and date come from `app.json`. Other facts about the page go in
+frontmatter: a first line of `---`, `key: value` lines, and a closing `---`,
+which the board reads and does not show. The board writes the whole page
+around the body: the title, the date, a link back to the index, and the theme,
+with no script and no inline style.
 
 It renders paragraphs, `#` headings, emphasis, code, links, images, lists two
 deep, blockquotes three deep, fenced code, rules, hard breaks, backslash
@@ -88,16 +90,22 @@ escapes, abbreviation definitions (`*[BBSes]: Bulletin Board Systems`) and
 comments, which are left out. Raw HTML, tables, footnotes, reference-style
 links, attribute lists, definition lists, autolinks, underlined headings,
 indented code and character references show as the text written, and `check`
-refuses the page and names the line, as it does for a page starting with
-frontmatter (a `---` line, then a `key:` line, bare or quoted). A link or image
-may go only to `http:`, `https:`, `mailto:` (links only), this site, or a file
+refuses the page and names the line, as it does for frontmatter that is not
+what the board reads. A link or image may go only to `http:`, `https:`, `mailto:` (links only), this site, or a file
 in the pin, written as the path the board serves: a relative path may not be
 percent-encoded (the board decodes nothing) or hold a `.` or `..` segment, an
 empty segment or a trailing slash; any other address shows as text and is
 refused.
 
+Frontmatter has at most 12 fields; a key is lowercase letters, digits, `-` and
+`_`, at most 32 characters; a value is one line of at most 200 characters, with
+no list or mapping (several tags are one comma-separated value). `title`,
+`description` and `published` stay in `app.json`, and `check` says so if one is
+used. `check` prints a page's fields.
+
 `put` runs `check`. A folder placed some other way is not checked: each of
-those constructs is then served as the text written, never as markup, but an
+those constructs, and a frontmatter block the board does not read, is then
+served as the text written, never as markup, and gives no fields, but an
 HTML comment that is not closed hides the rest of the page and text after `-->`
 is dropped, and a page that is not UTF-8 or is over a limit is not served at
 all.
@@ -109,6 +117,20 @@ work it does on a page, and its tests time pages built to be slow against a
 fixed bound; it makes no promise about time. A sandboxed pin's markdown is not
 rendered. The full list, and what each refusal looks like, is in
 [Writing a pin](docs/writing-a-pin.md#markdown-pages).
+
+## The listing of pins
+
+`/_host/pins.json` is the index page as data: `GET` or `HEAD`, no cookie,
+`application/json; charset=utf-8`, the index's cache rule. It holds exactly
+the pins the index lists, in its order, as `{"pins": [{"name", "url", "title",
+"description", "published", "access", "fields"}]}`. `fields` is the
+frontmatter of a pin's front page, `www/index.md`, and is given only for a pin
+anyone may read; a listed pin behind a code or a people list has `{}`, and an
+unlisted pin is not there at all. It is built when pins are loaded, not per
+request, and sends no cross-origin header: it is for pages on the board's own
+address and for a script that fetches it. One entry is at most 11.6 KB. The
+shape, the rules and the size are in
+[Writing a pin](docs/writing-a-pin.md#the-listing-of-pins).
 
 ## Run it
 
@@ -160,8 +182,9 @@ python3 -m unittest discover -s tests -t .
 ## What exists
 
 Built: manifest validation, the app loader with reload on change, the index
-ordered by publish date, static files with conditional requests, markdown
-pages rendered by the board, the access-code gate with a signed
+ordered by publish date and its JSON twin at `/_host/pins.json`, static files
+with conditional requests, markdown pages rendered by the board with their
+frontmatter, the access-code gate with a signed
 cookie, limits on wrong codes and on slow clients, the record validator, the
 per-pin SQLite store, and the JSON data API:
 

@@ -1,5 +1,6 @@
 """The example pins: each is ready to pin and takes the board's look."""
 
+import json
 import os
 import unittest
 
@@ -39,6 +40,20 @@ class ExampleTests(unittest.TestCase):
                      "abbreviations"):
             self.assertGreater(counts[kind], 0, kind)
         self.assertEqual(app.pages["index.html"].findings, [])
+
+    def test_the_post_carries_two_fields_that_are_not_on_its_page(self):
+        app = apps.load("post", os.path.join(EXAMPLES, "post"), lambda line: None)
+        self.assertEqual(app.facts, {"kind": "example", "tags": "markdown, frontmatter"})
+        page = app.pages["index.html"]
+        self.assertEqual(list(page.fields), [("kind", "example"), ("tags", "markdown, frontmatter")])
+        self.assertNotIn(b"kind:", page.body)
+        self.assertNotIn(b"markdown, frontmatter", page.body)
+
+    def test_the_post_is_in_the_listing_with_its_fields(self):
+        listing = json.loads(apps.Registry(EXAMPLES, check_interval=0).listing("https://board.example"))
+        post = [pin for pin in listing["pins"] if pin["name"] == "post"][0]
+        self.assertEqual(post["fields"], {"kind": "example", "tags": "markdown, frontmatter"})
+        self.assertEqual(post["url"], "https://board.example/post/")
 
     def test_no_example_keeps_a_palette_or_a_font_of_its_own(self):
         for folder, _, files in os.walk(EXAMPLES):

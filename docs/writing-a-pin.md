@@ -319,11 +319,8 @@ post/
 ```
 
 The page's title, description and date come from `app.json` and from nowhere
-else. A markdown page has no frontmatter. `check` refuses a file whose first
-line is `---` when a line before the next `---` or `...` line is written
-`key:` with the key bare or in single or double quotes, and says to move those
-facts into `app.json`. Frontmatter written any other way, such as a block with
-no `key:` line, is not recognised and is read as markdown.
+else. Other facts about the page, such as its kind or its tags, go in
+[frontmatter](#frontmatter), which the board reads and does not show.
 
 The board writes the whole page: the pin's title as its heading, the
 `published` date under it when there is one, the rendered body, and a link
@@ -340,6 +337,53 @@ reachable rendered than the files beside it.
 
 A sandboxed pin's markdown is not rendered: `check` refuses a sandboxed pin
 holding a `.md` file.
+
+### Frontmatter
+
+A markdown page may open with a block of facts about itself, which the board
+reads and does not show. The page's first line is `---`, then one `key: value`
+per line, then a line that is only `---`:
+
+```
+---
+kind: essay
+tags: ai, writing, essay
+---
+
+## The page starts here
+```
+
+The fields are kept with the page. They are not on the rendered page, which is
+exactly what it would be without the block. They are in the board's
+[listing](#the-listing-of-pins), for a page of your own to build an index
+from, when the pin is listed and anyone may read it.
+
+The format is small on purpose, because the board has no YAML reader:
+
+- The block is at the very top: the first line is `---`, with nothing before
+  it. A byte-order mark and Windows line endings are fine. A page that begins
+  with a rule writes a blank line or `***` first.
+- A key is lowercase letters, digits, `-` and `_`, starts with a letter, is at
+  most 32 characters, and is written once. The colon comes right after it.
+- A value is the rest of the line, trimmed. One pair of matching quotes around
+  it, single or double, is removed, and the text inside is trimmed again. It
+  is at most 200 characters, is not empty, and is one line of plain text: no
+  control characters, and it does not start with `[` or `{`, because a list or
+  a mapping is not a field. Write several tags as one comma-separated value.
+- At most 12 fields. Blank lines inside the block are ignored.
+- `title`, `description` and `published` are not fields: they belong in
+  `app.json`, and a block that uses one is refused.
+
+A value is text, never markup. A value such as `<script>` is kept as those
+characters and shown nowhere; whatever reads the listing must treat it as text
+too (`textContent`, not `innerHTML`).
+
+`check` refuses a block that is not what the board reads, and names each line:
+a bad or repeated key, an empty or too long value, a list or mapping, a
+thirteenth field, a key that belongs in `app.json` (the message says so), or a
+block with no closing `---`. `check` prints the fields of a page it accepts:
+`field: www/index.md: kind = essay`. Every markdown page is read this way, but
+only the front page's, `www/index.md`, goes in the listing.
 
 ### What is rendered
 
@@ -452,12 +496,33 @@ is not checked, and the board serves what it made of each page:
   `index.md` and the pin has no `index.html`, the pin does not load.
 - Two pages for one address, or a pin whose markdown is over the totals above,
   stop the whole pin loading.
+- A page whose frontmatter block is not what the board reads loads and is
+  served, with the block shown as the text written, like any other construct
+  that is not rendered, and it gives no fields: the listing has `{}` for the
+  pin. A block that is never closed is the same: the page is served from its
+  first line as written, and the listing has no fields for it.
 
 ### What `check` says
 
 ```
 published: 2026-12-01
 page:      www/index.md, served as index.html: 3 headings, 7 paragraphs, 2 links, 1 image, ...
+field:     www/index.md: kind = essay
+listing:   the fields of www/index.md are in /_host/pins.json
+```
+
+The `listing:` line says where a pin's fields go: `not listed, so nothing of
+this pin is in /_host/pins.json`, `listed, but read is code` (or `people`)
+`: its fields are left out`, or `listed, but only the fields of www/index.md
+are in /_host/pins.json` when only another page has fields. It is not printed
+for a pin with no fields. A block that is not what the board reads is a
+problem:
+
+```
+PROBLEM: www/index.md: the frontmatter block is not what the board reads
+  line 3: the key 'Gptzero' is not allowed: a key is lowercase letters, ...
+  line 5: the value of kind is empty
+not ready to pin
 ```
 
 and, for a page with something it will not render:
@@ -468,6 +533,64 @@ PROBLEM: www/index.md: these parts will not render as markdown
   line 20: a table is not supported and shows as text
 not ready to pin
 ```
+
+## The listing of pins
+
+The board serves its index page as data too, at `/_host/pins.json`: the pins
+the index lists, in the index's order (dated pins newest first, then the rest
+by title), each with the fields of its front page. It is for a page of your own
+to build an index of posts from, or for a script that builds one.
+
+```
+GET /_host/pins.json
+```
+
+```json
+{"pins": [
+  {"name": "post",
+   "url": "https://board.example/post/",
+   "title": "Example post",
+   "description": "A page written in markdown, with a publish date: the board renders it",
+   "published": "2026-12-01",
+   "access": "public",
+   "fields": {"kind": "example", "tags": "markdown, frontmatter"}}
+]}
+```
+
+- It answers `GET` and `HEAD` with `application/json; charset=utf-8`, no cookie
+  needed, and the index page's cache rule (`no-store`). Another method gets
+  `405`. A query string is ignored; `/_host/pins.json/` is not found.
+- It lists exactly the pins the index lists, `listed` true and loading, and
+  reveals nothing about a pin the index does not: an unlisted pin never
+  appears, whatever its fields. A signed-in visitor and an admin get the same
+  document as anyone.
+- `url` is the pin's address under the board's `public_url`; a board with no
+  public address configured gives the path, `/post/`, instead. `published` is
+  the date or `null`. `access` is `public`, `code` or `people`, which is what
+  the index's badge says.
+- `fields` is the frontmatter of the pin's front page, `www/index.md`, keys and
+  values as written, in the order written. It is given only for a pin anyone
+  may read. For a listed pin behind a code or a people list it is `{}`, because
+  frontmatter is page content and the index shows only the title and
+  description of such a pin. A pin with no markdown front page, a sandboxed
+  pin, and a pin whose front page has frontmatter that is not what the board
+  reads, also give `{}`.
+- Every value is text. Titles and descriptions come from `app.json` and fields
+  from frontmatter, and neither is checked for markup, so a page that builds
+  HTML from the listing must set text, not HTML.
+- No cross-origin header is sent. The listing is for pages on the board's own
+  address and for a script that fetches it; another site's page cannot read it
+  from a browser.
+
+The document is built when pins are loaded or reloaded and kept until a listed
+pin is loaded again, added, removed or changed; a request builds nothing. Its
+size is bounded by the limits on a pin. One entry is at most 11.6 KB, reached
+by a pin with an 80-character title, a 200-character description, twelve fields
+of 200 characters each, every character four bytes of UTF-8, and a 265-character
+public address. A typical entry is a few hundred bytes. The board does not
+limit how many pins it holds, any more than the index does, so the document is
+at most that times the number of listed pins: a hundred of the largest would be
+about 1.2 MB.
 
 ## The client script
 

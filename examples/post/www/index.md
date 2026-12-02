@@ -1,3 +1,8 @@
+---
+kind: example
+tags: markdown, frontmatter
+---
+
 ## A page written in markdown
 
 This page is `www/index.md`. The board renders it when it loads the pin and
@@ -27,6 +32,14 @@ look: the page itself brings **no style and no script**.
    ```
 
 3. Run `python3 -m corkboard check` on the folder before pinning it.
+
+### Facts that do not show
+
+The block of two lines at the very top of this file, between two `---` lines,
+is frontmatter: facts about the page, such as its kind or its tags. The board
+reads it and does not show it, which is why you do not see it here. Because
+this pin is listed and anyone may read it, the two fields are in the board's
+listing at `/_host/pins.json`, for a page of your own to build an index from.
 
 > What the board does not render, such as a table or raw HTML, shows as the
 > text written, and `check` names its line.
