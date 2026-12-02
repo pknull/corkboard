@@ -216,6 +216,21 @@ def _rendered(counts):
     return ", ".join(parts) or "nothing: the page is empty"
 
 
+def _listing_note(app):
+    """Where the fields of a pin's pages go: only the front page's, and only
+    for a listed pin anyone may read, are in /_host/pins.json."""
+    if not any(page.fields for page in app.pages.values()):
+        return []
+    spec = app.manifest
+    if not spec["listed"]:
+        return ["listing:   not listed, so nothing of this pin is in /_host/pins.json"]
+    if spec["read"] != "public":
+        return [f"listing:   listed, but read is {spec['read']}: its fields are left out of /_host/pins.json"]
+    if not app.facts:
+        return ["listing:   listed, but only the fields of www/index.md are in /_host/pins.json"]
+    return ["listing:   the fields of www/index.md are in /_host/pins.json"]
+
+
 def check_pages(app):
     """Problems with a pin's markdown pages: each one not rendered, each thing
     in a page that does not render as markdown, and each image it names that
@@ -323,6 +338,7 @@ def check(folder, data_dir=None, name=None):
                 for served, page in sorted(app.pages.items())]
     summary += [f"field:     www/{page.source}: {key} = {value}"
                 for _, page in sorted(app.pages.items()) for key, value in page.fields]
+    summary += _listing_note(app)
     for collection, details in spec["collections"].items():
         rules = [f"max {details['max']}"]
         if details["one_per_user"]:

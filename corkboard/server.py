@@ -58,6 +58,7 @@ LENGTH = re.compile(r"[0-9]{1,9}\Z")
 MAX_EXCHANGES = 8
 MAX_JSON_BYTES = 8192
 JSON = "application/json"
+JSON_UTF8 = "application/json; charset=utf-8"
 MAX_LINGER_BYTES = 64 * 1024
 LINGER_SECONDS = 1.0
 # What the host serves under /_host/ from its own folder. theme.css is the
@@ -688,6 +689,11 @@ class Handler(BaseHTTPRequestHandler):
             self._only(method, "GET", "HEAD")
             with open(os.path.join(ASSET_DIR, rest), "rb") as handle:
                 raise Reply(200, handle.read(), ASSETS[rest], cache="public")
+        if rest == "pins.json":
+            # The index page as data. It asks for no cookie and sends no cross-origin header: it is for
+            # pages on this site and for a script that fetches it, and it says what the index says.
+            self._only(method, "GET", "HEAD")
+            raise Reply(200, self.host.registry.listing(self.host.public_url or ""), JSON_UTF8)
         if rest.startswith("enter/"):
             self._enter(method, rest[len("enter/"):])
         if rest == "people":

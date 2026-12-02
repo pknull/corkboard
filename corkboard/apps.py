@@ -14,6 +14,12 @@ app holds up requests for another only while a markdown page renders (below),
 and a folder that cannot be loaded for any reason becomes an app with an error;
 it never raises into a request.
 
+The listing of the board's listed pins (Registry.listing) is the JSON twin of
+the index page. It is built from what each folder was loaded with, and kept
+until a listed pin is loaded again, added, removed or changed: a request builds
+nothing. Only a pin anyone may read gives the frontmatter fields of its front
+page; the rest give none, because frontmatter is page content.
+
 A markdown page, www/x.md, is rendered when its folder is loaded and kept with
 the app as the complete page www/x.html would have been: the registry already
 loads a folder once per change, so a page is rendered once per change and not
@@ -42,6 +48,11 @@ MAX_SKIP_LINES = 10
 MAX_MARKDOWN_BYTES = 1024 * 1024  # a pin's markdown pages together, as written
 MAX_RENDERED_BYTES = 4 * 1024 * 1024  # and as rendered, which is kept in memory
 MARKDOWN = ".md"
+# One listed pin's entry in the JSON listing, at its largest: a 32-character name, a public address of
+# a 265-character host name (a DNS name is at most 253 characters), an 80-character title, a
+# 200-character description and 12 fields of a 32-character key and a 200-character value, every
+# character four bytes of UTF-8. That is 11.6 KB; a test builds it.
+MAX_LISTING_BYTES_PER_PIN = 12 * 1024
 SERVABLE_PATH = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*\Z")
 
 CONTENT_TYPES = {
@@ -65,13 +76,15 @@ _RENDERING = threading.Lock()
 
 
 class App:
-    def __init__(self, name, signature, manifest=None, files=None, error=None, pages=None, unrendered=None):
+    def __init__(self, name, signature, manifest=None, files=None, error=None, pages=None, unrendered=None,
+                 facts=None):
         self.name = name
         self.signature = signature
         self.manifest = manifest
         self.files = files or {}
         self.pages = pages or {}  # served path: Page
         self.unrendered = unrendered or []  # (path under www/, why) for each .md not served
+        self.facts = facts or {}  # the front page's frontmatter, as the JSON listing gives it: see _facts
         self.error = error
         self.checked = 0.0
 
@@ -236,6 +249,17 @@ def _render_pages(manifest, sources, files, log, name):
     return pages, unrendered
 
 
+def _facts(manifest, pages):
+    """The frontmatter fields the JSON listing gives for a pin: those of its
+    front page, www/index.md, and only when anyone may read the pin. The fields
+    are page content, and the index shows only the title and description of a
+    pin behind a code or a people list. A sandboxed pin has no rendered pages."""
+    page = pages.get("index.html")
+    if page is None or manifest["sandbox"] or manifest["read"] != "public":
+        return {}
+    return dict(page.fields)
+
+
 def load(name, app_dir, log, scanned=None):
     signature, entries, complete = scanned or _scan(app_dir)
 
@@ -284,7 +308,8 @@ def load(name, app_dir, log, scanned=None):
         + (f", {len(pages)} markdown pages" if pages else "")
         + f", read={manifest['read']}, write={manifest['write']}"
         + (", sandboxed" if manifest["sandbox"] else ""))
-    return App(name, signature, manifest=manifest, files=files, pages=pages, unrendered=unrendered)
+    return App(name, signature, manifest=manifest, files=files, pages=pages, unrendered=unrendered,
+               facts=_facts(manifest, pages))
 
 
 def _days_before(published):
@@ -300,6 +325,7 @@ class Registry:
         self._apps = {}
         self._loading = {}
         self._lock = threading.Lock()
+        self._document = None  # (public address, the listed apps, the listing built from them)
 
     def _fresh(self, name):
         cached = self._apps.get(name)
@@ -364,6 +390,25 @@ class Registry:
         shown = [app for app in self._working() if app.manifest["listed"]]
         return sorted(shown, key=lambda app: (app.manifest["published"] is None,
                                               _days_before(app.manifest["published"])))
+
+    def listing(self, public_url):
+        """The JSON listing of the pins the index lists, in the index's order:
+        bytes. public_url is the host's public address, or "" for none, in
+        which case a pin's url is its path. It is built from the apps as loaded
+        and kept while the same apps are listed in the same order, so a request
+        builds nothing unless a pin has been loaded, added, removed or changed."""
+        shown = tuple(self.listed())
+        with self._lock:
+            kept = self._document
+        if kept is not None and kept[0] == public_url and kept[1] == shown:
+            return kept[2]
+        pins = [{"name": app.name, "url": f"{public_url}/{app.name}/", "title": app.manifest["title"],
+                 "description": app.manifest["description"], "published": app.manifest["published"],
+                 "access": app.manifest["read"], "fields": app.facts} for app in shown]
+        body = json.dumps({"pins": pins}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        with self._lock:
+            self._document = (public_url, shown, body)
+        return body
 
     def kept(self):
         """Working apps that keep reading or writing to some people, ordered

@@ -1,0 +1,359 @@
+"""The JSON listing of the board's listed pins, /_host/pins.json: the machine-readable
+twin of the index page, with the frontmatter fields of each public pin's front page."""
+
+import contextlib
+import html
+import io
+import json
+import re
+import time
+
+from corkboard import apps
+from corkboard.__main__ import main
+from tests.support import TempDirCase, write_app
+from tests.test_server import ServerCase
+
+BASE = "https://board.example"
+CODE = "dice-and-tea"
+JSON_TYPE = "application/json; charset=utf-8"
+
+
+def block(*lines, body="# Post\n\nBody.\n"):
+    return "---\n" + "".join(line + "\n" for line in lines) + "---\n\n" + body
+
+
+HOSTILE = "<script>alert(\"x\")</script> & 'q' é \U0001f600"
+
+
+class ListingCase(ServerCase):
+    host_options = {"config": {"public_url": BASE, "admins": [], "providers": {}}}
+
+    def setUp(self):
+        super().setUp()
+        pins = {
+            # dated, public, with fields
+            "alpha": ({"title": "Alpha \"post\"", "description": "The <first> & best", "listed": True,
+                       "published": "2026-08-09"},
+                      {"index.md": block("kind: essay", "gptzero: 91% collab", "note: " + HOSTILE)}),
+            # a later date
+            "gamma": ({"title": "Gamma", "listed": True, "published": "2026-11-30"},
+                      {"index.md": block("kind: note")}),
+            # undated, public, with fields
+            "beta": ({"title": "Beta", "description": "Undated", "listed": True},
+                     {"index.md": block("kind: draft")}),
+            # unlisted: never appears, whatever its fields
+            "quiet": ({"title": "Quiet", "published": "2026-12-01"}, {"index.md": block("kind: secret")}),
+            # behind a code: listed, fields left out
+            "coded": ({"title": "Coded", "description": "Needs a code", "listed": True, "read": "code",
+                       "code": CODE, "published": "2026-10-01"}, {"index.md": block("kind: private")}),
+            # behind a people list
+            "people": ({"title": "People", "description": "For some", "listed": True, "read": "people"},
+                       {"index.md": block("kind: private")}),
+            # no markdown at all
+            "plain": ({"title": "Plain", "listed": True}, {"index.html": "<h1>hi</h1>"}),
+            # a sandboxed pin: its markdown is not rendered
+            "boxed": ({"title": "Boxed", "listed": True, "sandbox": True},
+                      {"index.html": "<h1>box</h1>", "index.md": block("kind: essay")}),
+            # a front page whose frontmatter is not what the board reads
+            "bad": ({"title": "Bad", "listed": True}, {"index.md": block("Kind: essay")}),
+            # fields on a page that is not the front page
+            "notes": ({"title": "Notes", "listed": True}, {"index.html": "x", "notes.md": block("kind: note")}),
+            # a pin that does not load
+            "broken": ("{", {"index.html": "x"}),
+        }
+        for name, (manifest, files) in pins.items():
+            write_app(self.apps, name, manifest, files)
+
+    def listing(self, path="/_host/pins.json", method="GET", headers=None):
+        status, got, body = self.request(method, path, headers=headers)
+        return status, got, body
+
+    def document(self):
+        status, headers, body = self.listing()
+        self.assertEqual(status, 200)
+        return json.loads(body)
+
+    def pins(self):
+        return {pin["name"]: pin for pin in self.document()["pins"]}
+
+
+class ShapeTests(ListingCase):
+    def test_the_document_is_a_pins_list_with_each_pin_in_the_stated_shape(self):
+        document = self.document()
+        self.assertEqual(list(document), ["pins"])
+        for pin in document["pins"]:
+            self.assertEqual(list(pin), ["name", "url", "title", "description", "published", "access", "fields"])
+
+    def test_one_dated_public_pin_exactly(self):
+        expected = {"name": "alpha", "url": BASE + "/alpha/", "title": "Alpha \"post\"",
+                    "description": "The <first> & best", "published": "2026-08-09", "access": "public",
+                    "fields": {"kind": "essay", "gptzero": "91% collab", "note": HOSTILE}}
+        found = [pin for pin in self.document()["pins"] if pin["name"] == "alpha"]
+        self.assertEqual(found, [expected])
+
+    def test_the_bytes_are_what_the_standard_encoder_writes(self):
+        status, headers, body = self.listing()
+        document = json.loads(body)
+        again = json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(body, again)
+
+    def test_fields_keep_the_order_written(self):
+        self.assertEqual(list(self.pins()["alpha"]["fields"]), ["kind", "gptzero", "note"])
+
+    def test_an_undated_pin_has_a_null_date(self):
+        self.assertIsNone(self.pins()["beta"]["published"])
+        self.assertEqual(self.pins()["beta"]["description"], "Undated")
+
+    def test_a_pin_without_a_description_has_an_empty_one(self):
+        self.assertEqual(self.pins()["gamma"]["description"], "")
+
+    def test_access_says_what_the_index_badge_says(self):
+        pins = self.pins()
+        self.assertEqual({name: pin["access"] for name, pin in pins.items()},
+                         {"alpha": "public", "gamma": "public", "beta": "public", "coded": "code",
+                          "people": "people", "plain": "public", "boxed": "public", "bad": "public",
+                          "notes": "public"})
+        index = self.get("/")[2].decode()
+        self.assertIn("access code needed", index)
+        self.assertIn("sign-in needed", index)
+
+    def test_a_hostile_value_is_data_only(self):
+        status, headers, body = self.listing()
+        self.assertEqual(self.pins()["alpha"]["fields"]["note"], HOSTILE)
+        self.assertEqual(headers["x-content-type-options"], "nosniff")
+
+
+class WhichPinsTests(ListingCase):
+    def test_exactly_the_pins_the_index_lists_in_the_index_order(self):
+        index = self.get("/")[2].decode()
+        from_index = re.findall(r'<li><a href="/([a-z0-9-]+)/">', index)
+        from_listing = [pin["name"] for pin in self.document()["pins"]]
+        self.assertEqual(from_listing, from_index)
+        self.assertEqual(from_listing[:3], ["gamma", "coded", "alpha"])  # dated, newest first, then by title
+        self.assertEqual(from_listing[3:], sorted(from_listing[3:]))
+
+    def test_an_unlisted_pin_never_appears(self):
+        self.assertNotIn("quiet", self.pins())
+        self.assertNotIn("Quiet", self.listing()[2].decode())
+        self.assertNotIn("secret", self.listing()[2].decode())
+
+    def test_a_pin_that_does_not_load_never_appears(self):
+        self.assertNotIn("broken", self.pins())
+
+    def test_every_title_and_description_is_the_index_s(self):
+        index = self.get("/")[2].decode()
+        for pin in self.document()["pins"]:
+            self.assertIn(f'<a href="/{pin["name"]}/">{html.escape(pin["title"])}</a>', index)
+            self.assertIn(f"<span>{html.escape(pin['description'])}</span>", index)
+
+
+class FieldsTests(ListingCase):
+    def test_fields_of_a_public_pin_are_given(self):
+        self.assertEqual(self.pins()["beta"]["fields"], {"kind": "draft"})
+        self.assertEqual(self.pins()["gamma"]["fields"], {"kind": "note"})
+
+    def test_a_pin_behind_a_code_or_a_people_list_has_none_but_is_listed(self):
+        pins = self.pins()
+        self.assertEqual(pins["coded"]["fields"], {})
+        self.assertEqual(pins["people"]["fields"], {})
+        self.assertEqual(pins["coded"]["title"], "Coded")
+        self.assertEqual(pins["coded"]["description"], "Needs a code")
+        self.assertNotIn("private", self.listing()[2].decode())
+
+    def test_the_code_is_never_in_the_document(self):
+        self.assertNotIn(CODE, self.listing()[2].decode())
+
+    def test_a_pin_with_no_markdown_has_none(self):
+        self.assertEqual(self.pins()["plain"]["fields"], {})
+
+    def test_a_sandboxed_pin_has_none(self):
+        self.assertEqual(self.pins()["boxed"]["fields"], {})
+
+    def test_a_front_page_with_malformed_frontmatter_has_none_but_is_listed(self):
+        self.assertEqual(self.pins()["bad"]["fields"], {})
+        self.assertIn("bad", self.pins())
+
+    def test_only_the_front_page_s_fields_are_given(self):
+        self.assertEqual(self.pins()["notes"]["fields"], {})
+
+
+class RequestTests(ListingCase):
+    def test_get_answers_json_with_the_index_s_cache_rule(self):
+        status, headers, body = self.listing()
+        index_headers = self.get("/")[1]
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["content-type"], JSON_TYPE)
+        self.assertEqual(headers["cache-control"], index_headers["cache-control"])
+        self.assertEqual(headers["cache-control"], "no-store")
+
+    def test_no_cookie_is_needed_none_is_set_and_no_cross_origin_header_is_sent(self):
+        status, headers, body = self.listing()
+        self.assertEqual(status, 200)
+        self.assertNotIn("set-cookie", headers)
+        self.assertFalse([name for name in headers if name.startswith("access-control-")], headers)
+        self.assertEqual(headers["content-security-policy"], self.get("/")[1]["content-security-policy"])
+
+    def test_head_answers_the_same_headers_and_no_body(self):
+        status, headers, body = self.listing()
+        head_status, head_headers, head_body = self.listing(method="HEAD")
+        self.assertEqual((head_status, head_body), (200, b""))
+        self.assertEqual(head_headers["content-type"], JSON_TYPE)
+        self.assertEqual(head_headers["content-length"], str(len(body)))
+        self.assertEqual(head_headers["cache-control"], headers["cache-control"])
+
+    def test_a_query_string_changes_nothing(self):
+        self.assertEqual(self.listing("/_host/pins.json?x=1&y=2")[2], self.listing()[2])
+
+    def test_a_fragment_changes_nothing(self):
+        self.assertEqual(self.listing("/_host/pins.json#top")[2], self.listing()[2])
+
+    def test_a_trailing_slash_is_not_found(self):
+        self.assertEqual(self.listing("/_host/pins.json/")[0], 404)
+
+    def test_other_spellings_are_not_found(self):
+        for path in ("/_host/pins", "/_host/Pins.json", "/_host/pins.json.", "/_host//pins.json", "/pins.json",
+                     "/_host/pins.json/x", "/_host/%70ins.json"):
+            with self.subTest(path):
+                self.assertEqual(self.listing(path)[0], 404)
+
+    def test_post_and_other_methods_are_refused_with_allow(self):
+        for method in ("POST", "PUT", "DELETE", "PATCH"):
+            with self.subTest(method):
+                status, headers, body = self.request(method, "/_host/pins.json", body=b"x")
+                self.assertEqual(status, 405)
+                self.assertEqual(headers["allow"], "GET, HEAD")
+
+    def test_a_signed_in_visitor_and_an_admin_get_the_same_document(self):
+        anyone = self.listing()[2]
+        self.host.identify = lambda handler: {"id": "u_root", "name": "Root", "admin": True}
+        self.host.admins = frozenset({"u_root"})
+        self.assertEqual(self.listing()[2], anyone)
+        self.host.identify = lambda handler: {"id": "u_a", "name": "A", "admin": False}
+        self.assertEqual(self.listing()[2], anyone)
+
+    def test_a_visitor_with_the_pin_s_code_cookie_gets_the_same_document(self):
+        anyone = self.listing()[2]
+        status, headers, _ = self.enter("coded", CODE)
+        cookie = self.cookie_from(headers)
+        self.assertEqual(self.request("GET", "/_host/pins.json", headers={"Cookie": cookie})[2], anyone)
+
+    def test_the_reply_is_valid_json_for_whatever_the_pins_hold(self):
+        json.loads(self.listing()[2])
+
+
+class NoAddressConfiguredTests(ServerCase):
+    def test_without_a_public_address_a_url_is_the_pin_s_path(self):
+        write_app(self.apps, "alpha", {"title": "Alpha", "listed": True}, {"index.md": block("kind: essay")})
+        status, headers, body = self.request("GET", "/_host/pins.json")
+        self.assertEqual(json.loads(body)["pins"][0]["url"], "/alpha/")
+
+    def test_an_empty_board_has_an_empty_list(self):
+        status, headers, body = self.request("GET", "/_host/pins.json")
+        self.assertEqual((status, json.loads(body)), (200, {"pins": []}))
+
+
+class WhenItIsBuiltTests(ListingCase):
+    def test_the_document_is_kept_between_requests_while_no_pin_changes(self):
+        first = self.host.registry.listing(BASE)
+        self.assertIs(self.host.registry.listing(BASE), first)
+        self.assertIs(self.host.registry.listing(BASE), first)
+
+    def test_a_changed_front_page_changes_the_document(self):
+        before = self.listing()[2]
+        time.sleep(0.01)
+        write_app(self.apps, "beta", {"title": "Beta", "description": "Undated", "listed": True},
+                  {"index.md": block("kind: published", "tags: a, b")})
+        after = self.pins()["beta"]["fields"]
+        self.assertEqual(after, {"kind": "published", "tags": "a, b"})
+        self.assertNotEqual(self.listing()[2], before)
+
+    def test_a_changed_manifest_changes_the_document(self):
+        write_app(self.apps, "plain", {"title": "Plain renamed", "listed": True}, {"index.html": "<h1>hi</h1>"})
+        self.assertEqual(self.pins()["plain"]["title"], "Plain renamed")
+
+    def test_a_pin_taken_down_leaves_the_document(self):
+        import shutil
+        shutil.rmtree(self.apps + "/beta")
+        self.assertNotIn("beta", self.pins())
+
+    def test_a_pin_made_unlisted_leaves_the_document(self):
+        write_app(self.apps, "beta", {"title": "Beta", "listed": False}, {"index.md": block("kind: draft")})
+        self.assertNotIn("beta", self.pins())
+
+    def test_the_public_address_is_part_of_what_the_document_is_built_from(self):
+        one = self.host.registry.listing("https://one.example")
+        two = self.host.registry.listing("https://two.example")
+        self.assertIn(b"https://one.example/alpha/", one)
+        self.assertIn(b"https://two.example/alpha/", two)
+
+    def test_requests_do_not_render_pages(self):
+        from unittest import mock
+        from corkboard import markdown
+        self.listing()
+        with mock.patch.object(markdown, "render", side_effect=AssertionError("rendered on a request")):
+            for _ in range(3):
+                self.listing()
+
+
+class SizeTests(TempDirCase):
+    def test_the_worst_case_pin_fits_the_stated_bound(self):
+        # Everything at its limit, and every character four bytes of UTF-8.
+        wide = "\U0001f600"
+        lines = [f"{chr(ord('a') + n) * 32}: {wide * 200}" for n in range(12)]
+        write_app(self.apps, "w" * 32, {"title": wide * 80, "description": wide * 200, "listed": True,
+                                         "published": "2026-12-01"}, {"index.md": block(*lines)})
+        registry = apps.Registry(self.apps, check_interval=0)
+        public = "https://" + "h" * 250 + ".example"
+        body = registry.listing(public)
+        document = json.loads(body)
+        self.assertEqual(len(document["pins"][0]["fields"]), 12)
+        self.assertLessEqual(len(body), apps.MAX_LISTING_BYTES_PER_PIN)
+        self.assertGreater(len(body), 10 * 1024)  # the bound is not a loose one
+
+    def test_a_hundred_worst_case_pins_stay_under_a_hundred_bounds(self):
+        wide = "\U0001f600"
+        lines = [f"{chr(ord('a') + n) * 32}: {wide * 200}" for n in range(12)]
+        for number in range(100):
+            write_app(self.apps, f"pin{number}", {"title": wide * 80, "description": wide * 200, "listed": True},
+                      {"index.md": block(*lines)})
+        body = apps.Registry(self.apps, check_interval=0).listing("https://board.example")
+        self.assertLess(len(body), 100 * apps.MAX_LISTING_BYTES_PER_PIN)
+
+
+class CheckTests(TempDirCase):
+    def run_check(self, folder):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(["check", folder])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_check_says_where_the_fields_go(self):
+        cases = [
+            ("an ordinary public listed pin", {"title": "Q", "listed": True},
+             "listing:   the fields of www/index.md are in /_host/pins.json"),
+            ("an unlisted pin", {"title": "Q"}, "listing:   not listed, so nothing of this pin is in /_host/pins.json"),
+            ("a pin behind a code", {"title": "Q", "listed": True, "read": "code", "code": CODE},
+             "listing:   listed, but read is code: its fields are left out of /_host/pins.json"),
+            ("a pin behind a people list", {"title": "Q", "listed": True, "read": "people"},
+             "listing:   listed, but read is people: its fields are left out of /_host/pins.json"),
+        ]
+        for number, (name, manifest, line) in enumerate(cases):
+            with self.subTest(name):
+                folder = write_app(self.apps, f"pin{number}", manifest, {"index.md": block("kind: essay")})
+                code, out, err = self.run_check(folder)
+                self.assertEqual(code, 0, err)
+                self.assertIn(line, out)
+
+    def test_check_says_when_only_another_page_has_fields(self):
+        folder = write_app(self.apps, "post", {"title": "Q", "listed": True},
+                           {"index.md": "Front.\n", "notes.md": block("kind: note")})
+        code, out, err = self.run_check(folder)
+        self.assertEqual(code, 0, err)
+        self.assertIn("field:     www/notes.md: kind = note\n", out)
+        self.assertIn("listing:   listed, but only the fields of www/index.md are in /_host/pins.json", out)
+
+    def test_check_says_nothing_of_the_listing_for_a_pin_with_no_fields(self):
+        folder = write_app(self.apps, "post", {"title": "Q", "listed": True}, {"index.md": "# Hi\n"})
+        code, out, err = self.run_check(folder)
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("listing:", out)
