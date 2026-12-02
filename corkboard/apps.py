@@ -407,7 +407,7 @@ class Registry:
         pins = [{"name": app.name, "url": f"{public_url}/{app.name}/", "title": app.manifest["title"],
                  "description": app.manifest["description"], "published": app.manifest["published"],
                  "access": app.manifest["read"], "fields": app.facts} for app in shown]
-        body = json.dumps({"pins": pins}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        body = json.dumps({"pins": pins}, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
         with self._lock:
             self._document = (public_url, shown, body)
         return body

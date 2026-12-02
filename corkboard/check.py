@@ -217,9 +217,9 @@ def _rendered(counts):
 
 
 def _shown(value):
-    """A field's value as check prints it: a list in brackets, its items
-    separated by commas."""
-    return "[" + ", ".join(value) + "]" if isinstance(value, tuple) else value
+    """A field's value as check prints it, as the listing will carry it: text
+    in quotes, a number or true or false bare, a list in brackets."""
+    return json.dumps(value, ensure_ascii=False, allow_nan=False)
 
 
 def _listing_note(app):

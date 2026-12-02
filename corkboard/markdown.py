@@ -81,6 +81,7 @@ MAX_FIELDS = 12  # frontmatter fields on a page
 MAX_FIELD_VALUE = 200  # characters in one field's value
 MAX_LIST_ITEMS = 32  # items in a field that is a list
 MAX_ITEM = 64  # characters in one item
+MAX_DIGITS = 15  # significant digits in an unquoted number: what a double keeps exactly
 MANIFEST_KEYS = ("title", "description", "published")  # facts that belong in app.json, not in frontmatter
 MAX_LINK_PARENS = 32
 MAX_TAG = 1000
@@ -98,6 +99,7 @@ PUNCTUATION = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")  # one character class
 FIELD_KEY = re.compile(r"[a-z][a-z0-9_-]{0,31}\Z")  # at most 32 characters, matched once per line
 FIELD_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")  # one character class
+NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?\Z")  # the JSON number grammar without an exponent
 FLOW_STOP = re.compile(r"[,\[\]]")  # one character class: what ends an unquoted item of an inline list
 ATX = re.compile(r"#{1,6}(?:[ \t]+|$)")  # at most six #, then spaces with nothing after them to fail
 # A backtick fence's info string holds no backtick. The run of backticks is taken whole and never
@@ -1325,6 +1327,21 @@ def _trie(words):
     return pattern(root)
 
 
+def _typed(text):
+    """The value of an unquoted field or item: true and false, in lowercase,
+    are booleans; a number in the JSON grammar without an exponent, of at most
+    MAX_DIGITS significant digits, is an int or a float; anything else, text
+    that only looks like one included, is the string as written. null, yes, no,
+    on, off and dates are text. A quoted value never comes here."""
+    if text == "true":
+        return True
+    if text == "false":
+        return False
+    if NUMBER.match(text) and len(text.lstrip("-").replace(".", "").lstrip("0")) <= MAX_DIGITS:
+        return float(text) if "." in text else int(text)
+    return text
+
+
 class _Open:
     """A key with nothing after its colon, whose items are the indented
     "- item" lines that follow it."""
@@ -1359,7 +1376,7 @@ def _list_item(raw, quoted):
         return None, "an item holds a control character: an item is one line of plain text"
     if len(text) > MAX_ITEM:
         return None, f"an item is longer than {MAX_ITEM} characters"
-    return text, None
+    return (text if quoted else _typed(text)), None
 
 
 def _flow(text):
@@ -1492,7 +1509,8 @@ def _field(text, fields):
     value = rest.strip()
     if not value:
         return key, None
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+    quoted = len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'"
+    if quoted:
         value = value[1:-1].strip()
     elif value[0] == "[":
         items, why = _flow(value)
@@ -1505,7 +1523,7 @@ def _field(text, fields):
         return f"the value of {key} holds a control character: a field is one line of plain text"
     if len(value) > MAX_FIELD_VALUE:
         return f"the value of {key} is longer than {MAX_FIELD_VALUE} characters"
-    return key, value
+    return key, (value if quoted else _typed(value))
 
 
 def _frontmatter(lines):

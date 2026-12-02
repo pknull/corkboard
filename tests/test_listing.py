@@ -94,7 +94,7 @@ class ShapeTests(ListingCase):
     def test_the_bytes_are_what_the_standard_encoder_writes(self):
         status, headers, body = self.listing()
         document = json.loads(body)
-        again = json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        again = json.dumps(document, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
         self.assertEqual(body, again)
 
     def test_fields_keep_the_order_written(self):
@@ -185,6 +185,31 @@ class FieldsTests(ListingCase):
         self.assertEqual(list(fields), ["kind", "tags", "also"])
         body = self.listing()[2].decode()
         self.assertIn('"tags":["zeta","alpha","mid"]', body)
+
+    def test_the_types_of_the_values_are_json_types(self):
+        write_app(self.apps, "beta", {"title": "Beta", "listed": True},
+                  {"index.md": block("rating: 5", "score: 5.0", "text: \"5\"", "draft: true", "off: \"false\"",
+                                     "nothing: null", "zero: -0", "year: 007", "big: 1234567890123456",
+                                     "tags: [1, \"2\", true, three]", "more:", "  - 4.5", "  - false", "  - 'x'")})
+        status, headers, body = self.listing()
+        text = body.decode()
+        for piece in ('"rating":5,', '"score":5.0,', '"text":"5",', '"draft":true,', '"off":"false",',
+                      '"nothing":"null",', '"zero":0,', '"year":"007",', '"big":"1234567890123456",',
+                      '"tags":[1,"2",true,"three"]', '"more":[4.5,false,"x"]'):
+            self.assertIn(piece, text)
+        fields = self.pins()["beta"]["fields"]
+        self.assertIs(type(fields["rating"]), int)
+        self.assertIs(type(fields["score"]), float)
+        self.assertIs(fields["draft"], True)
+        self.assertEqual([type(item) for item in fields["tags"]], [int, str, bool, str])
+
+    def test_the_document_never_holds_nan_or_infinity(self):
+        write_app(self.apps, "beta", {"title": "Beta", "listed": True},
+                  {"index.md": block("a: NaN", "b: Infinity", "c: -Infinity", "d: [nan, inf, 1e999]")})
+        body = self.listing()[2]
+        json.loads(body, parse_constant=lambda name: self.fail(f"{name} in the document"))
+        self.assertEqual(self.pins()["beta"]["fields"],
+                         {"a": "NaN", "b": "Infinity", "c": "-Infinity", "d": ["nan", "inf", "1e999"]})
 
     def test_a_list_field_of_a_pin_behind_a_code_is_given_too(self):
         write_app(self.apps, "coded", {"title": "Coded", "listed": True, "read": "code", "code": CODE},
@@ -393,7 +418,7 @@ class CheckTests(TempDirCase):
                            {"index.md": "Front.\n", "notes.md": block("kind: note")})
         code, out, err = self.run_check(folder)
         self.assertEqual(code, 0, err)
-        self.assertIn("field:     www/notes.md: kind = note\n", out)
+        self.assertIn('field:     www/notes.md: kind = "note"\n', out)
         self.assertIn("listing:   listed, but only the fields of www/index.md are in /_host/pins.json", out)
 
     def test_check_says_nothing_of_the_listing_for_a_pin_with_no_fields(self):

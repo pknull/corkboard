@@ -4,6 +4,7 @@ when it is not what the board reads."""
 
 import contextlib
 import io
+import json
 import os
 import time
 
@@ -26,7 +27,7 @@ def block(*lines, body="Body.\n"):
 ACCEPTED = [
     ("two fields", block("kind: essay", "gptzero: 91% collab"), [("kind", "essay"), ("gptzero", "91% collab")]),
     ("order is the order written", block("zeta: 1", "alpha: 2", "mid: 3"),
-     [("zeta", "1"), ("alpha", "2"), ("mid", "3")]),
+     [("zeta", 1), ("alpha", 2), ("mid", 3)]),
     ("surrounding whitespace is removed", block("kind:   essay   "), [("kind", "essay")]),
     ("no space after the colon", block("kind:essay"), [("kind", "essay")]),
     ("a double-quoted value loses its quotes", block('kind: "an essay"'), [("kind", "an essay")]),
@@ -97,7 +98,7 @@ LISTS = [
     ("trailing spaces after the colon of a list key", block("tags:   ", "  - a"), [("tags", ("a",))]),
     ("a block list with CRLF line endings", "---\r\ntags:\r\n  - a\r\n  - b\r\n---\r\nBody.\r\n", [("tags", ("a", "b"))]),
     ("two lists and a text, in the order written", block("b:", "  - 1", "a: [x, y]", "c: z"),
-     [("b", ("1",)), ("a", ("x", "y")), ("c", "z")]),
+     [("b", (1,)), ("a", ("x", "y")), ("c", "z")]),
     ("a quoted bracket is text, not a list", block('tags: "[a, b]"'), [("tags", "[a, b]")]),
     ("a comma-separated value stays one text", block("tags: a, b, c"), [("tags", "a, b, c")]),
     ("thirty-two inline items", block("tags: [" + ", ".join(f"t{n}" for n in range(32)) + "]"),
@@ -238,6 +239,8 @@ class ReadingTests(TempDirCase):
                 rendered = render(text)
                 self.assertEqual(rendered.findings, [], name)
                 self.assertEqual(list(rendered.fields), expected)
+                # == treats True as 1 and 5.0 as 5: the JSON text tells the types apart
+                self.assertEqual(json.dumps(list(rendered.fields)), json.dumps(expected))
                 self.assertNotIn("<hr", rendered.html)
 
     def test_the_fields_are_never_on_the_page(self):
@@ -373,8 +376,8 @@ class CheckTests(TempDirCase):
         folder = write_app(self.apps, "post", POST, {"index.md": block("kind: essay", "gptzero: 91% collab")})
         code, out, err = self.run_check(folder)
         self.assertEqual(code, 0, err)
-        self.assertIn("field:     www/index.md: kind = essay\n", out)
-        self.assertIn("field:     www/index.md: gptzero = 91% collab\n", out)
+        self.assertIn('field:     www/index.md: kind = "essay"\n', out)
+        self.assertIn('field:     www/index.md: gptzero = "91% collab"\n', out)
         self.assertIn("ready to pin", out)
 
     def test_check_prints_nothing_of_fields_for_a_page_without_any(self):
@@ -468,8 +471,8 @@ class ListCheckTests(TempDirCase):
                                                                         "more:", "  - a", "  - b")})
         code, out, err = self.run_check(folder)
         self.assertEqual(code, 0, err)
-        self.assertIn("field:     www/index.md: tags = [essay, ai, tabletop]\n", out)
-        self.assertIn("field:     www/index.md: more = [a, b]\n", out)
+        self.assertIn('field:     www/index.md: tags = ["essay", "ai", "tabletop"]\n', out)
+        self.assertIn('field:     www/index.md: more = ["a", "b"]\n', out)
 
     def test_check_names_the_line_of_a_bad_list_item(self):
         folder = write_app(self.apps, "post", POST, {"index.md": block("tags:", "  - a", "  - b: c")})
@@ -484,3 +487,147 @@ class ListCheckTests(TempDirCase):
         self.assertEqual(code, 1)
         self.assertIn("  line 4: ", err)
         self.assertIn("nested", err)
+
+
+# What a value becomes: (the text after "key: ", the value, the JSON it is written as). An unquoted number or
+# boolean is one; anything else, and anything quoted, is text.
+TYPED = [
+    # numbers
+    ("5", 5, "5"), ("0", 0, "0"), ("-5", -5, "-5"), ("42", 42, "42"), ("-0", 0, "0"),
+    ("5.0", 5.0, "5.0"), ("0.5", 0.5, "0.5"), ("-0.5", -0.5, "-0.5"), ("-5.25", -5.25, "-5.25"),
+    ("0.0", 0.0, "0.0"), ("-0.0", -0.0, "-0.0"), ("3.14159", 3.14159, "3.14159"), ("10", 10, "10"),
+    ("  5  ", 5, "5"),
+    # fifteen significant digits is the most
+    ("123456789012345", 123456789012345, "123456789012345"),
+    ("999999999999999", 999999999999999, "999999999999999"),
+    ("-123456789012345", -123456789012345, "-123456789012345"),
+    ("1.23456789012345", 1.23456789012345, "1.23456789012345"),
+    ("12345678901234.5", 12345678901234.5, "12345678901234.5"),
+    ("0.000000000000001", 1e-15, "1e-15"),
+    ("0.00001", 1e-05, "1e-05"),
+    ("1234567890123456", "1234567890123456", '"1234567890123456"'),
+    ("-1234567890123456", "-1234567890123456", '"-1234567890123456"'),
+    ("12345678901234567890", "12345678901234567890", '"12345678901234567890"'),
+    ("1.234567890123456", "1.234567890123456", '"1.234567890123456"'),
+    ("123456789012345.5", "123456789012345.5", '"123456789012345.5"'),
+    ("1.000000000000000", "1.000000000000000", '"1.000000000000000"'),
+    ("9" * 60, "9" * 60, '"' + "9" * 60 + '"'),
+    # what only looks numeric is text, exactly as written
+    ("007", "007", '"007"'), ("00", "00", '"00"'), ("-007", "-007", '"-007"'), ("+5", "+5", '"+5"'),
+    ("1e5", "1e5", '"1e5"'), ("1E5", "1E5", '"1E5"'), ("1e-5", "1e-5", '"1e-5"'), ("5e0", "5e0", '"5e0"'),
+    ("0x1F", "0x1F", '"0x1F"'), ("0b11", "0b11", '"0b11"'), ("0o7", "0o7", '"0o7"'),
+    (".5", ".5", '".5"'), ("-.5", "-.5", '"-.5"'), ("5.", "5.", '"5."'), ("0.", "0.", '"0."'),
+    ("1_000", "1_000", '"1_000"'), ("1,000", "1,000", '"1,000"'), ("1 000", "1 000", '"1 000"'),
+    ("NaN", "NaN", '"NaN"'), ("nan", "nan", '"nan"'), ("Infinity", "Infinity", '"Infinity"'),
+    ("-Infinity", "-Infinity", '"-Infinity"'), ("inf", "inf", '"inf"'), ("-inf", "-inf", '"-inf"'),
+    ("1.2.3", "1.2.3", '"1.2.3"'), ("--5", "--5", '"--5"'), ("5-", "5-", '"5-"'), ("- 5", "- 5", '"- 5"'),
+    ("5%", "5%", '"5%"'), ("5/5", "5/5", '"5/5"'), ("$5", "$5", '"$5"'),
+    ("\u0663", "\u0663", '"\u0663"'), ("\uff15", "\uff15", '"\uff15"'),  # digits of other scripts
+    # booleans, lowercase only
+    ("true", True, "true"), ("false", False, "false"), ("  true  ", True, "true"),
+    ("True", "True", '"True"'), ("TRUE", "TRUE", '"TRUE"'), ("False", "False", '"False"'),
+    ("FALSE", "FALSE", '"FALSE"'), ("tRue", "tRue", '"tRue"'), ("truee", "truee", '"truee"'),
+    ("true false", "true false", '"true false"'),
+    # quoted is always text
+    ('"5"', "5", '"5"'), ("'5'", "5", '"5"'), ('"5.0"', "5.0", '"5.0"'), ('"true"', "true", '"true"'),
+    ("'false'", "false", '"false"'), ('"  5  "', "5", '"5"'), ('"007"', "007", '"007"'), ('"-0"', "-0", '"-0"'),
+    # not converted, though full YAML would
+    ("null", "null", '"null"'), ("Null", "Null", '"Null"'), ("~", "~", '"~"'), ("yes", "yes", '"yes"'),
+    ("no", "no", '"no"'), ("on", "on", '"on"'), ("off", "off", '"off"'), ("Yes", "Yes", '"Yes"'),
+    ("y", "y", '"y"'), ("n", "n", '"n"'),
+    ("2026-12-02", "2026-12-02", '"2026-12-02"'),
+    ("2026-12-02T10:30:00Z", "2026-12-02T10:30:00Z", '"2026-12-02T10:30:00Z"'),
+    ("12:30", "12:30", '"12:30"'),
+    # plain text
+    ("essay", "essay", '"essay"'), ("91% collab", "91% collab", '"91% collab"'),
+]
+
+
+class TypeTests(TempDirCase):
+    def test_what_a_value_becomes(self):
+        for text, expected, written in TYPED:
+            with self.subTest(text[:40]):
+                rendered = render(block(f"v: {text}"))
+                self.assertEqual(rendered.findings, [], text)
+                (key, value), = rendered.fields
+                self.assertEqual(key, "v")
+                self.assertIs(type(value), type(expected), f"{text!r} gave {value!r}")
+                self.assertEqual(json.dumps(value, ensure_ascii=False, allow_nan=False), written)
+                self.assertEqual(repr(value), repr(expected))  # -0.0 is not 0.0
+
+    def test_the_same_rules_apply_to_each_item_of_an_inline_list(self):
+        for text, expected, written in TYPED:
+            if "," in text or text == "- 5":  # a comma splits an item, and "- 5" is a nested list in a list
+                continue
+            with self.subTest(text[:40]):
+                rendered = render(block(f"v: [x, {text}, y]"))
+                self.assertEqual(rendered.findings, [], text)
+                (key, value), = rendered.fields
+                self.assertEqual(len(value), 3)
+                self.assertIs(type(value[1]), type(expected), f"{text!r} gave {value[1]!r}")
+                self.assertEqual(repr(value[1]), repr(expected))
+                self.assertEqual(value[0], "x")
+                self.assertEqual(value[2], "y")
+
+    def test_the_same_rules_apply_to_each_item_of_a_block_list(self):
+        for text, expected, written in TYPED:
+            if text == "- 5":
+                continue
+            with self.subTest(text[:40]):
+                rendered = render(block("v:", "  - x", f"  - {text}", "  - y"))
+                self.assertEqual(rendered.findings, [], text)
+                (key, value), = rendered.fields
+                self.assertEqual(len(value), 3)
+                self.assertIs(type(value[1]), type(expected), f"{text!r} gave {value[1]!r}")
+                self.assertEqual(repr(value[1]), repr(expected))
+
+    def test_the_mixed_list_of_the_brief(self):
+        rendered = render(block('v: [1, "2", true, three]'))
+        (key, value), = rendered.fields
+        self.assertEqual(json.dumps(value), '[1, "2", true, "three"]')
+
+    def test_a_list_of_every_kind_in_either_form(self):
+        inline = render(block("v: [1, 2.5, -3, true, false, 'true', \"5\", null, 1e5, 007, text, 2026-12-02]"))
+        written = '[1, 2.5, -3, true, false, "true", "5", "null", "1e5", "007", "text", "2026-12-02"]'
+        self.assertEqual(json.dumps(inline.fields[0][1]), written)
+        lines = ["v:", "  - 1", "  - 2.5", "  - -3", "  - true", "  - false", "  - 'true'", '  - "5"', "  - null",
+                 "  - 1e5", "  - 007", "  - text", "  - 2026-12-02"]
+        self.assertEqual(json.dumps(render(block(*lines)).fields[0][1]), written)
+
+    def test_a_quoted_item_may_hold_a_number_with_a_comma(self):
+        rendered = render(block('v: ["1,5", 2]'))
+        self.assertEqual(json.dumps(rendered.fields[0][1]), '["1,5", 2]')
+
+    def test_a_hostile_text_stays_text(self):
+        rendered = render(block("v: <script>alert(1)</script>", "w: [1, \"<b>\"]"))
+        self.assertEqual(json.dumps(list(rendered.fields)), '[["v", "<script>alert(1)</script>"], ["w", [1, "<b>"]]]')
+
+    def test_a_number_or_boolean_is_never_on_the_page(self):
+        rendered = render(block("rating: 5", "draft: true", "tags: [1, true]"))
+        self.assertEqual(rendered.html, render("Body.\n").html)
+
+    def test_a_long_run_of_digits_is_quick(self):
+        started = time.monotonic()
+        for text in ("9" * 200, "9" * 150 + ".", "9" * 100 + "." + "9" * 100, "-" + "0" * 200):
+            render(block("v: " + text))
+        self.assertLess(time.monotonic() - started, 1)
+
+    def test_check_prints_each_field_with_its_type_visible(self):
+        folder = write_app(self.apps, "post", POST, {"index.md": block(
+            "kind: essay", "rating: 5", "score: 5.5", "quoted: \"5\"", "draft: true", "flag: \"true\"", "x: null",
+            "tags: [essay, 1, \"2\", true]", "more:", "  - a", "  - 3")})
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(["check", folder])
+        self.assertEqual(code, 0, err.getvalue())
+        shown = out.getvalue()
+        for line in ('kind = "essay"', "rating = 5", "score = 5.5", 'quoted = "5"', "draft = true", 'flag = "true"',
+                     'x = "null"', 'tags = ["essay", 1, "2", true]', 'more = ["a", 3]'):
+            self.assertIn(f"field:     www/index.md: {line}\n", shown)
+
+    def test_check_shows_a_hostile_text_escaped(self):
+        folder = write_app(self.apps, "post", POST, {"index.md": block("note: say \"hi\" <b>")})
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            main(["check", folder])
+        self.assertIn('note = "say \\"hi\\" <b>"', out.getvalue())
