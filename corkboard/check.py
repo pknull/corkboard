@@ -218,16 +218,17 @@ def _rendered(counts):
 
 def _listing_note(app):
     """Where the fields of a pin's pages go: only the front page's, and only
-    for a listed pin anyone may read, are in /_host/pins.json."""
+    for a listed pin, are in /_host/pins.json, which anyone can read."""
     if not any(page.fields for page in app.pages.values()):
         return []
     spec = app.manifest
     if not spec["listed"]:
         return ["listing:   not listed, so nothing of this pin is in /_host/pins.json"]
-    if spec["read"] != "public":
-        return [f"listing:   listed, but read is {spec['read']}: its fields are left out of /_host/pins.json"]
     if not app.facts:
         return ["listing:   listed, but only the fields of www/index.md are in /_host/pins.json"]
+    if spec["read"] != "public":
+        return ["listing:   the fields of www/index.md are in /_host/pins.json, which anyone can read, "
+                f"though read is {spec['read']}: put nothing private in them"]
     return ["listing:   the fields of www/index.md are in /_host/pins.json"]
 
 

@@ -152,13 +152,21 @@ class FieldsTests(ListingCase):
         self.assertEqual(self.pins()["beta"]["fields"], {"kind": "draft"})
         self.assertEqual(self.pins()["gamma"]["fields"], {"kind": "note"})
 
-    def test_a_pin_behind_a_code_or_a_people_list_has_none_but_is_listed(self):
+    def test_a_listed_pin_behind_a_code_or_a_people_list_gives_its_fields_too(self):
+        # The owner's ruling: frontmatter holds tags, not content, so any pin the index lists gives it.
         pins = self.pins()
-        self.assertEqual(pins["coded"]["fields"], {})
-        self.assertEqual(pins["people"]["fields"], {})
+        self.assertEqual(pins["coded"]["fields"], {"kind": "private"})
+        self.assertEqual(pins["people"]["fields"], {"kind": "private"})
+        self.assertEqual(pins["coded"]["access"], "code")
+        self.assertEqual(pins["people"]["access"], "people")
         self.assertEqual(pins["coded"]["title"], "Coded")
         self.assertEqual(pins["coded"]["description"], "Needs a code")
-        self.assertNotIn("private", self.listing()[2].decode())
+
+    def test_an_unlisted_pin_behind_a_code_still_gives_nothing(self):
+        write_app(self.apps, "hidden", {"title": "Hidden", "read": "code", "code": CODE, "published": "2026-12-01"},
+                  {"index.md": block("kind: unlisted-secret")})
+        self.assertNotIn("hidden", self.pins())
+        self.assertNotIn("unlisted-secret", self.listing()[2].decode())
 
     def test_the_code_is_never_in_the_document(self):
         self.assertNotIn(CODE, self.listing()[2].decode())
@@ -333,9 +341,11 @@ class CheckTests(TempDirCase):
              "listing:   the fields of www/index.md are in /_host/pins.json"),
             ("an unlisted pin", {"title": "Q"}, "listing:   not listed, so nothing of this pin is in /_host/pins.json"),
             ("a pin behind a code", {"title": "Q", "listed": True, "read": "code", "code": CODE},
-             "listing:   listed, but read is code: its fields are left out of /_host/pins.json"),
+             "listing:   the fields of www/index.md are in /_host/pins.json, which anyone can read, "
+             "though read is code: put nothing private in them"),
             ("a pin behind a people list", {"title": "Q", "listed": True, "read": "people"},
-             "listing:   listed, but read is people: its fields are left out of /_host/pins.json"),
+             "listing:   the fields of www/index.md are in /_host/pins.json, which anyone can read, "
+             "though read is people: put nothing private in them"),
         ]
         for number, (name, manifest, line) in enumerate(cases):
             with self.subTest(name):

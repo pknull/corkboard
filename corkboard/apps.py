@@ -17,8 +17,8 @@ it never raises into a request.
 The listing of the board's listed pins (Registry.listing) is the JSON twin of
 the index page. It is built from what each folder was loaded with, and kept
 until a listed pin is loaded again, added, removed or changed: a request builds
-nothing. Only a pin anyone may read gives the frontmatter fields of its front
-page; the rest give none, because frontmatter is page content.
+nothing. Every listed pin gives the frontmatter fields of its front page, as
+public as its title, whoever may read the pin.
 
 A markdown page, www/x.md, is rendered when its folder is loaded and kept with
 the app as the complete page www/x.html would have been: the registry already
@@ -251,11 +251,12 @@ def _render_pages(manifest, sources, files, log, name):
 
 def _facts(manifest, pages):
     """The frontmatter fields the JSON listing gives for a pin: those of its
-    front page, www/index.md, and only when anyone may read the pin. The fields
-    are page content, and the index shows only the title and description of a
-    pin behind a code or a people list. A sandboxed pin has no rendered pages."""
+    front page, www/index.md. Whether the pin is listed is the listing's
+    business, and the listing asks of listed pins only; the pin's read rule does
+    not matter, because frontmatter holds tags and not content. A sandboxed pin
+    has no rendered pages."""
     page = pages.get("index.html")
-    if page is None or manifest["sandbox"] or manifest["read"] != "public":
+    if page is None or manifest["sandbox"]:
         return {}
     return dict(page.fields)
 
