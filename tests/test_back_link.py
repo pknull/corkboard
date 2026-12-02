@@ -501,12 +501,18 @@ class CacheTests(BackCase):
             self.assertIsNotNone(self.link_of(body))
 
     def test_the_page_is_rendered_once_per_change_whatever_the_referer(self):
+        referers = (OTHER, "https://third.example.org/", None)
         with mock.patch.object(apps.markdown, "render", side_effect=markdown.render) as render:
             self.fetch(PAGE)
-            first = render.call_count
-            for referer in (OTHER, "https://third.example.org/", None):
+            self.assertEqual(render.call_count, 2)  # the pin's two pages, index.md and more.md, once each
+            for referer in referers:
                 self.assertIn(b'class="cb-back"', self.fetch(PAGE, referer)[2])
-            self.assertEqual(render.call_count, first)
+            self.assertEqual(render.call_count, 2)
+            write_app(self.apps, "post", {"title": "Legacy & lore", "listed": True},
+                      {"index.md": "Changed, and longer than it was.\n"})
+            for referer in referers:
+                self.assertIn(b"Changed, and longer", self.fetch(PAGE, referer)[2])
+            self.assertEqual(render.call_count, 4)
 
     def test_what_is_kept_holds_no_link(self):
         self.fetch(PAGE, OTHER)
