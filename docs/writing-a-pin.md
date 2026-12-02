@@ -719,18 +719,16 @@ loads one that has changed, rendering its markdown, as a request for that pin's
 page would; so the request that first notices a change does that work, and the
 later ones do not.
 
-Its size is bounded by the limits on a pin. **One entry is at most 11,315
-bytes**, reached by a pin with a 32-character name, an 80-character title and
-a 200-character description of four-byte characters, the access word `people`,
-a 255-character public address of characters JSON writes in six bytes (control
-characters; with an ordinary one-byte-a-character address the most is 10,080),
-and twelve fields from a block of 4096 bytes: each byte of the block between
-the fences becomes at most two bytes of JSON (a backslash is written `\\`), and
-a list of 32 items adds 30 more than a text does, which is 8,538 bytes of
-fields at most. Twelve texts of 200 characters are less. A typical entry is a
-few hundred bytes. The board does not limit how many pins it holds, any more
-than the index does, so the document is at most that times the number of listed
-pins: a hundred of the largest would be a little over 1 MB.
+Its size follows from the limits on a pin. **One entry stays under 12 KiB**:
+a 32-character name, an 80-character title and a 200-character description, a
+public address of at most 255 characters, and the fields of a frontmatter block
+of at most 4096 bytes, which JSON at most about doubles (a backslash is written
+`\\`). The largest entry we have built is a little over 11,300 bytes, and it
+takes control characters in the address and a block packed with backslashes to
+get there. A typical entry is a few hundred bytes. The board does not limit how
+many pins it holds, any more than the index does, so the document grows with
+the number of listed pins: a hundred of the largest would be a little over
+1 MB.
 
 ## The client script
 

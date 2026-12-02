@@ -440,8 +440,9 @@ class WhenItIsBuiltTests(ListingCase):
 
 
 class SizeTests(TempDirCase):
-    """The most one pin's entry in the listing can come to, in bytes, built and measured. Nothing
-    enforces it: the limits on a name, an address, a title, a description and a frontmatter block do."""
+    """One pin's entry in the listing stays under the stated ceiling: the largest entries found are built
+    and measured. Nothing enforces it: the limits on a name, an address, a title, a description and a
+    frontmatter block do."""
 
     wide = "\U0001f600"  # four bytes of UTF-8
     # The fields of the largest `fields` object a 4096-byte block can give. Each byte of the block
@@ -449,10 +450,15 @@ class SizeTests(TempDirCase):
     # adds 30 more than a text does; found by searching every combination of up to 12 texts and lists,
     # which gives these shapes, as (items, characters in each).
     SHAPES = [(31, 22), (32, 20), (32, 64)] + [(32, 1)] * 9
+    # A second review found a block one byte of JSON larger: twelve full lists, the first made of 30
+    # items of 22, one of 20 and one of 1.
+    LARGER_FIRST = [22] * 30 + [20, 1]
 
-    def worst_block(self):
+    def worst_block(self, first=None):
         lines = [f"{chr(ord('a') + number)}:[" + ",".join(["\\" * width] * items) + "]"
                  for number, (items, width) in enumerate(self.SHAPES)]
+        if first is not None:
+            lines[0] = "a:[" + ",".join("\\" * width for width in first) + "]"
         return "---\n" + "\n".join(lines) + "\n---\n\nBody.\n"
 
     def worst_address(self):
@@ -483,28 +489,24 @@ class SizeTests(TempDirCase):
         self.assertEqual(signin.load_config(path, None)["public_url"], self.worst_address())
         self.assertEqual(len(self.worst_address()), 255)
 
-    def test_the_worst_entry_is_the_stated_bound(self):
+    def test_the_largest_entries_found_are_under_the_ceiling(self):
         _, entry, text = self.worst_entry()
         self.assertEqual(len(entry["fields"]), 12)
         self.assertEqual(len(entry["title"]), 80)
         self.assertEqual(len(entry["description"]), 200)
-        self.assertEqual(len(text.encode("utf-8")), apps.MAX_LISTING_BYTES_PER_PIN)
+        self.assertGreater(len(text.encode("utf-8")), 11000)  # the sample is a large one, not a small one
+        self.assertLess(len(text.encode("utf-8")), apps.MAX_LISTING_BYTES_PER_PIN)
 
-    def test_the_worst_entry_with_an_ordinary_address_is_10080_bytes(self):
-        # the docs say so: the address is 255 characters of one byte each, not six
+    def test_the_larger_block_a_review_found_is_under_the_ceiling_on_the_wire(self):
+        text = self.worst_block(self.LARGER_FIRST)
+        self.assertEqual(len(text.split("\n\nBody.")[0].encode("utf-8")), markdown.MAX_FRONTMATTER_BYTES)
         write_app(self.apps, "w" * 32, {"title": self.wide * 80, "description": self.wide * 200, "listed": True,
-                                         "published": "2026-12-01", "read": "people"},
-                  {"index.md": self.worst_block()})
-        body = apps.Registry(self.apps, check_interval=0).listing("https://" + "a" * (255 - len("https://")))
-        entry = json.loads(body)["pins"][0]
-        self.assertEqual(len(json.dumps(entry, ensure_ascii=False, separators=(",", ":")).encode("utf-8")), 10080)
-
-    def test_the_fields_of_the_worst_entry_are_the_most_a_block_can_give(self):
-        _, entry, _ = self.worst_entry()
-        fields = json.dumps(entry["fields"], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        # 2 bytes of JSON for each of the 4089 bytes between the fences, 30 more for each of 12 lists of 32
-        # items, less the one the 31-item list falls short, the last comma, and the two braces
-        self.assertEqual(len(fields), 2 * (4096 - 7) + 12 * 30 - 1 - 1 + 2)
+                                         "published": "2026-12-01", "read": "people"}, {"index.md": text})
+        body = apps.Registry(self.apps, check_interval=0).listing(self.worst_address())
+        self.assertEqual(len(json.loads(body)["pins"][0]["fields"]), 12)
+        # the whole one-pin document as served, framing included
+        self.assertGreater(len(body), 11000)
+        self.assertLess(len(body), apps.MAX_LISTING_BYTES_PER_PIN)
 
     def test_a_different_worst_case_is_smaller(self):
         # twelve texts of 200 backslashes, the other way to fill twelve fields, give less
@@ -515,7 +517,7 @@ class SizeTests(TempDirCase):
         body = apps.Registry(self.apps, check_interval=0).listing(self.worst_address())
         self.assertLess(len(body), apps.MAX_LISTING_BYTES_PER_PIN)
 
-    def test_a_hundred_worst_case_pins_stay_under_a_hundred_bounds(self):
+    def test_a_hundred_large_pins_stay_under_a_hundred_ceilings(self):
         for number in range(100):
             write_app(self.apps, f"pin{number}", {"title": self.wide * 80, "description": self.wide * 200,
                                                   "listed": True, "published": "2026-12-01"},

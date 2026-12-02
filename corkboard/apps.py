@@ -51,15 +51,14 @@ MAX_SKIP_LINES = 10
 MAX_MARKDOWN_BYTES = 1024 * 1024  # a pin's markdown pages together, as written
 MAX_RENDERED_BYTES = 4 * 1024 * 1024  # and as rendered, which is kept in memory
 MARKDOWN = ".md"
-# One listed pin's entry in the JSON listing, at its largest, in bytes. It is a bound that holds and
-# nothing here enforces: the limits on each part do. A 32-character name; a public address of 255
-# characters, at most six bytes each in JSON (a control character is written \u00XX), then "/", the
-# name and "/"; an 80-character title and a 200-character description of four-byte characters; a date
-# and an access word; and the fields, from a frontmatter block of at most 4096 bytes: each of its 4089
-# bytes between the fences gives at most two bytes of JSON (a backslash is written \\), and a list of 32
-# items adds 30 more than a text, so at most 8538 bytes of fields. A document lists any number of pins.
-# tests/test_listing.py (SizeTests) builds the entry and measures it.
-MAX_LISTING_BYTES_PER_PIN = 11315
+# A ceiling on one listed pin's entry in the JSON listing, in bytes. Nothing here enforces it: the
+# limits on each part keep an entry under it. A 32-character name; a public address of 255 characters,
+# at most six bytes each in JSON; an 80-character title and a 200-character description of four-byte
+# characters; a date and an access word; and the fields of a frontmatter block of at most 4096 bytes,
+# which JSON at most doubles (a backslash is written \\) plus a byte or so for each list item. That
+# comes to about 11,500 bytes; 12 KiB leaves room. A document lists any number of pins.
+# tests/test_listing.py (SizeTests) builds the largest entries found and measures them.
+MAX_LISTING_BYTES_PER_PIN = 12 * 1024
 SERVABLE_PATH = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*\Z")
 
 CONTENT_TYPES = {

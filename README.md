@@ -147,7 +147,7 @@ all. It is serialised again when the listed pins change and otherwise served
 from the bytes kept, and sends no cross-origin header: it is for pages on the
 board's own address and for a script that fetches it. `url` is absolute when
 the host has a `public_url`, and a path such as `/post/` when it has none. One
-entry is at most 11,315 bytes, and a typical one a few hundred. The shape, the rules and the size are in
+entry stays under 12 KiB, and a typical one is a few hundred bytes. The shape, the rules and the size are in
 [Writing a pin](docs/writing-a-pin.md#the-listing-of-pins).
 
 ## Run it
