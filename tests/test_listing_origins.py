@@ -113,9 +113,8 @@ class ConfigTests(TempDirCase):
         for scheme, own in (("https", "443"), ("http", "80")):
             with self.subTest(scheme=scheme):
                 self.refuse([f"{scheme}://localhost:{own}"])
-        for port in ("1", "80", "443", "8080", "65535"):
-            if port != "443":
-                self.assertEqual(self.origins([f"https://example.org:{port}"]), [f"https://example.org:{port}"])
+        for port in ("1", "80", "8080", "65535"):
+            self.assertEqual(self.origins([f"https://example.org:{port}"]), [f"https://example.org:{port}"])
         self.assertEqual(self.origins(["http://localhost:443", "http://127.0.0.1:8080"]),
                          ["http://localhost:443", "http://127.0.0.1:8080"])
 
@@ -168,8 +167,8 @@ class ConfigTests(TempDirCase):
             with self.subTest(entry=entry):
                 message = self.refuse([entry])
                 self.assertNotIn("hunter2", message)
-                if len(entry.strip()) > 18:
-                    self.assertNotIn(entry, message)
+                # A blank entry is a substring of every message, so what is checked for it is that it is not quoted.
+                self.assertNotIn(f"'{entry}'" if not entry.strip() else entry, message)
         # With a good entry before it, the message says which one, never what it holds.
         message = self.refuse(["https://example.org", "https://example.net/hunter2"], "entry 2")
         self.assertNotIn("hunter2", message)
@@ -377,19 +376,46 @@ class AllowedTests(OriginCase):
             "https://evil.test/https://example.org", "https://example.org\\@evil.test",
             "example.org", "//example.org", "https:example.org", "null", "NULL", "*", "",
             "https://example.org,https://example.net", "https://example.org https://example.net",
-            "https://example.org, https://example.net", "https://example.org\u200b", "https://\uff45xample.org",
+            "https://example.org, https://example.net",
             "http://LOCALHOST:3000", "http://localhost:3000/", "http://localhost", "http://localhost:30000",
             "http://127.0.0.1:3000", "http://[::1]:3000",
         ]
         for origin in near:
             with self.subTest(origin=origin):
-                try:
-                    status, headers, body = self.fetch(origin=origin)
-                except UnicodeEncodeError:
-                    continue  # a client cannot even send it
+                self.assertTrue(origin.isascii())  # the ones that are not are sent as bytes, below
+                status, headers, body = self.fetch(origin=origin)
                 self.assertEqual(status, 200)
                 self.assertNotIn("access-control-allow-origin", headers)
                 self.assertEqual(cross_origin_headers(headers), ["vary"])
+
+    def test_an_origin_with_characters_beyond_ascii_gets_no_grant_whatever_bytes_spell_it(self):
+        # A client library will not send these as a header, so the bytes go on the wire as they are, in
+        # UTF-8 and, where Latin-1 has the character, in Latin-1 as well. Each request is checked to carry
+        # a byte beyond ASCII, so a case cannot pass by sending something else.
+        spelled = {
+            "a full-width e in the host": ["https://\uff45xample.org"],
+            "a zero-width space after the host": ["https://example.org\u200b"],
+            "a zero-width space before the host": ["https://\u200bexample.org"],
+            "a dotless i": ["https://example.org\u0131"],
+            "an a with a diaeresis": ["https://ex\u00e4mple.org"],
+            "an ideographic full stop": ["https://example\u3002org"],
+            "a Kelvin sign": ["https://example.org\u212a"],
+            "a no-break space": ["https://example.org\u00a0"],
+        }
+        sent = 0
+        for name, (origin,) in spelled.items():
+            encodings = ["utf-8"] + (["latin-1"] if all(ord(ch) < 256 for ch in origin) else [])
+            for encoding in encodings:
+                with self.subTest(case=name, encoding=encoding):
+                    request = self.listing_request(before=["Connection: close"]).replace(
+                        b"\r\n\r\n", b"\r\nOrigin: " + origin.encode(encoding) + b"\r\n\r\n")
+                    self.assertFalse(request.isascii())
+                    status, headers, body = self.wire(request)
+                    self.assertEqual(status, 200)
+                    self.assertNotIn("access-control-allow-origin", headers)
+                    self.assertEqual(cross_origin_headers(headers), ["vary"])
+                    sent += 1
+        self.assertEqual(sent, 8 + 2)  # eight spellings in UTF-8, and the two that Latin-1 can also write
 
     def test_two_origin_headers_get_no_grant_whichever_order(self):
         for origins in ([ALLOWED, ALLOWED], [ALLOWED, "https://evil.test"], ["https://evil.test", ALLOWED],
