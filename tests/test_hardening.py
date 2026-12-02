@@ -412,7 +412,7 @@ class LoaderTests(TempDirCase):
         self.assertEqual(sorted(heavy.files), ["fits.png", "index.html"])
 
     def test_skipped_files_are_summarised_not_listed_without_end(self):
-        files = {"note%03d.md" % index: "x" for index in range(150)}
+        files = {"note%03d.rst" % index: "x" for index in range(150)}
         files["index.html"] = "x"
         write_app(self.apps, "notes", {"title": "x"}, files)
         self.assertIsNone(self.registry().get("notes").error)

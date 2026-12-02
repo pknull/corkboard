@@ -54,7 +54,7 @@ class RegistryTests(TempDirCase):
         write_app(self.apps, "shelf", {"title": "x"}, {
             "index.html": "x",
             ".env": "SECRET=1",
-            "notes.md": "private notes",
+            "notes.rst": "private notes",
             "run.py": "print(1)",
             "my file.html": "x",
             ".git/config": "x",
@@ -63,7 +63,7 @@ class RegistryTests(TempDirCase):
         })
         app = self.registry().get("shelf")
         self.assertEqual(sorted(app.files), ["index.html"])
-        self.assertTrue(any("notes.md" in line for line in self.logged))
+        self.assertTrue(any("notes.rst" in line for line in self.logged))
         self.assertFalse(any(".git" in line or ".draft" in line or ".cache" in line for line in self.logged))
 
     def test_symlinks_are_not_served(self):

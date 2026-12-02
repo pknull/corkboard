@@ -557,14 +557,22 @@ class Handler(BaseHTTPRequestHandler):
             raise Reply(200, signin_page(f"/{name}/", self.host.providers) if me is None
                         else no_access_page(me), HTML)
         cache = "private" if gated else "public"
+        # A 304 carries the policy too: a browser applies its headers to the copy it kept.
+        policy = SANDBOX_CSP if app.manifest["sandbox"] else CSP
+        kept = [part.strip() for part in self.headers.get("If-None-Match", "").split(",")]
+        page = app.pages.get(rest or "index.html")
+        if page is not None:
+            # Rendered from www/x.md when the folder was loaded, with the manifest it was loaded with.
+            tag = [("ETag", page.etag)]
+            if page.etag in kept:
+                raise Reply(304, b"", HTML, headers=tag, cache=cache, policy=policy)
+            raise Reply(200, page.body, HTML, headers=tag, cache=cache, policy=policy)
         found = app.files.get(rest or "index.html")
         if found is None:
             raise Reply(404, NOT_FOUND, cache=cache)
         file_path, content_type, etag = found
         tag = [("ETag", etag)]
-        # A 304 carries the policy too: a browser applies its headers to the copy it kept.
-        policy = SANDBOX_CSP if app.manifest["sandbox"] else CSP
-        if etag in [part.strip() for part in self.headers.get("If-None-Match", "").split(",")]:
+        if etag in kept:
             raise Reply(304, b"", content_type, headers=tag, cache=cache, policy=policy)
         try:
             with open(file_path, "rb") as handle:

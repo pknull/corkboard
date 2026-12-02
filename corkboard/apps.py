@@ -10,11 +10,20 @@ linked app.json, not a link inside www/.
 
 A folder is reloaded when its manifest or any file under www/ changes, judged
 by each file's identity, size, modification time and change time. Loading one
-app never holds up requests for another, and a folder that cannot be loaded for
-any reason becomes an app with an error; it never raises into a request.
+app holds up requests for another only while a markdown page renders (below),
+and a folder that cannot be loaded for any reason becomes an app with an error;
+it never raises into a request.
+
+A markdown page, www/x.md, is rendered when its folder is loaded and kept with
+the app as the complete page www/x.html would have been: the registry already
+loads a folder once per change, so a page is rendered once per change and not
+on every request. The .md file itself is never among the files served. Pages
+render one at a time across the board, so their memory does not add up; a
+render takes well under a second even for a hostile page.
 """
 
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -23,6 +32,7 @@ import threading
 import time
 
 from . import manifest as manifest_module
+from . import markdown
 from .manifest import APP_NAME, ManifestError
 
 MAX_MANIFEST_BYTES = 64 * 1024
@@ -30,6 +40,9 @@ MAX_FILE_BYTES = 5 * 1024 * 1024
 MAX_FILES = 200
 MAX_WALKED = 2000
 MAX_SKIP_LINES = 10
+MAX_MARKDOWN_BYTES = 1024 * 1024  # a pin's markdown pages together, as written
+MAX_RENDERED_BYTES = 4 * 1024 * 1024  # and as rendered, which is kept in memory
+MARKDOWN = ".md"
 SERVABLE_PATH = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*\Z")
 
 CONTENT_TYPES = {
@@ -49,14 +62,37 @@ CONTENT_TYPES = {
 }
 
 
+_RENDERING = threading.Lock()
+
+
 class App:
-    def __init__(self, name, signature, manifest=None, files=None, error=None):
+    def __init__(self, name, signature, manifest=None, files=None, error=None, pages=None, unrendered=None):
         self.name = name
         self.signature = signature
         self.manifest = manifest
         self.files = files or {}
+        self.pages = pages or {}  # served path: Page
+        self.unrendered = unrendered or []  # (path under www/, why) for each .md not served
         self.error = error
         self.checked = 0.0
+
+
+class Page:
+    """A markdown page as the board serves it, and what check says of it."""
+
+    __slots__ = ("source", "body", "etag", "findings", "counts", "images")
+
+    def __init__(self, source, body, rendered):
+        self.source = source
+        self.body = body
+        self.etag = '"md-%s"' % hashlib.sha256(body).hexdigest()[:20]
+        self.findings = rendered.findings
+        self.counts = rendered.counts
+        self.images = rendered.images
+
+
+class _NotLoaded(Exception):
+    pass
 
 
 def _mark(info):
@@ -133,6 +169,67 @@ def _read_manifest(app_dir):
         raise ManifestError(f"app.json: {problem}") from None
 
 
+def _read_scanned(full, info):
+    """The bytes of a file as the scan found it, or None if the path now names
+    another file or this one has changed."""
+    try:
+        descriptor = os.open(full, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    with os.fdopen(descriptor, "rb") as handle:
+        now = os.fstat(handle.fileno())
+        if not stat.S_ISREG(now.st_mode) or now.st_dev != info.st_dev or _mark(now) != _mark(info):
+            return None
+        data = handle.read(info.st_size + 1)
+    return data if len(data) == info.st_size else None
+
+
+def _size(count):
+    return f"{count // (1024 * 1024)} MiB" if count >= 1024 * 1024 else f"{count} bytes"
+
+
+def _render_pages(manifest, sources, files, log, name):
+    """Render a pin's markdown pages. Returns (pages, unrendered); raises
+    _NotLoaded for what makes the whole folder unservable."""
+    pages, unrendered, written = {}, [], {}
+    if manifest["sandbox"]:
+        unrendered = [(rel, "a sandboxed pin's markdown is not rendered: write the page as HTML, "
+                            "or make the pin an ordinary one") for rel, _, _ in sources]
+        sources = []
+    for rel, _, _ in sources:
+        served = rel[:-len(MARKDOWN)] + ".html"
+        if served in files:
+            raise _NotLoaded(f"www/{rel} and www/{served} would both be served at {served}")
+        if served in written:
+            raise _NotLoaded(f"www/{written[served]} and www/{rel} would both be served at {served}")
+        written[served] = rel
+    fitting = [entry for entry in sources if entry[2].st_size <= markdown.MAX_SOURCE_BYTES]
+    unrendered += [(rel, f"it is larger than {markdown.MAX_SOURCE_BYTES // 1024} KiB")
+                   for rel, _, info in sources if info.st_size > markdown.MAX_SOURCE_BYTES]
+    if sum(info.st_size for _, _, info in fitting) > MAX_MARKDOWN_BYTES:
+        raise _NotLoaded(f"www/ holds more than {_size(MAX_MARKDOWN_BYTES)} of markdown pages")
+    total = 0
+    for rel, full, info in fitting:
+        source = _read_scanned(full, info)
+        if source is None:
+            raise _NotLoaded(f"www/{rel} changed while it was being read")
+        try:
+            with _RENDERING:
+                rendered = markdown.render(source, rel)
+        except markdown.Unrenderable as problem:
+            unrendered.append((rel, str(problem)))
+            continue
+        body = markdown.document(manifest["title"], manifest["published"], rendered.html).encode("utf-8")
+        total += len(body)
+        if total > MAX_RENDERED_BYTES:
+            raise _NotLoaded(f"its markdown pages come to more than {_size(MAX_RENDERED_BYTES)} rendered")
+        pages[rel[:-len(MARKDOWN)] + ".html"] = Page(rel, body, rendered)
+    unrendered.sort()
+    for rel, why in unrendered[:MAX_SKIP_LINES]:
+        log(f"app {name}: not rendered, www/{rel}: {why}")
+    return pages, unrendered
+
+
 def load(name, app_dir, log, scanned=None):
     signature, entries, complete = scanned or _scan(app_dir)
 
@@ -147,15 +244,18 @@ def load(name, app_dir, log, scanned=None):
     if not complete:
         return failed(f"www/ holds more than {MAX_WALKED} files")
     files = {}
+    sources = []
     skipped = []
     for rel, full, info in entries:
         if any(part.startswith(".") for part in rel.split("/")):
             continue  # hidden files are skipped without a log line each
         extension = os.path.splitext(rel)[1].lower()
-        if extension not in CONTENT_TYPES:
+        if extension not in CONTENT_TYPES and extension != MARKDOWN:
             skipped.append(f"unsupported type: www/{rel}")
         elif not SERVABLE_PATH.match(rel):
             skipped.append(f"unsupported characters in the name: www/{rel}")
+        elif extension == MARKDOWN:
+            sources.append((rel, full, info))
         elif info.st_size > MAX_FILE_BYTES:
             skipped.append(f"larger than {MAX_FILE_BYTES} bytes: www/{rel}")
         else:
@@ -164,13 +264,21 @@ def load(name, app_dir, log, scanned=None):
         log(f"app {name}: not served, {line}")
     if len(skipped) > MAX_SKIP_LINES:
         log(f"app {name}: not served, and {len(skipped) - MAX_SKIP_LINES} more files")
-    if len(files) > MAX_FILES:
+    if len(files) + len(sources) > MAX_FILES:
         return failed(f"www/ holds more than {MAX_FILES} servable files")
-    if "index.html" not in files:
-        return failed("www/index.html is missing")
-    log(f"app {name}: loaded, {len(files)} files, read={manifest['read']}, write={manifest['write']}"
+    try:
+        pages, unrendered = _render_pages(manifest, sources, files, log, name)
+    except _NotLoaded as problem:
+        return failed(problem)
+    if "index.html" not in files and "index.html" not in pages:
+        held = "index.md" in (rel for rel, _, _ in sources)
+        return failed("www/index.html is missing" + (": a sandboxed pin's www/index.md is not rendered"
+                                                      if held and manifest["sandbox"] else ""))
+    log(f"app {name}: loaded, {len(files)} files"
+        + (f", {len(pages)} markdown pages" if pages else "")
+        + f", read={manifest['read']}, write={manifest['write']}"
         + (", sandboxed" if manifest["sandbox"] else ""))
-    return App(name, signature, manifest=manifest, files=files)
+    return App(name, signature, manifest=manifest, files=files, pages=pages, unrendered=unrendered)
 
 
 def _days_before(published):

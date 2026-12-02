@@ -18,12 +18,12 @@ class CheckTests(TempDirCase):
         return code, out.getvalue(), err.getvalue()
 
     def test_a_good_pin_says_what_would_be_published(self):
-        folder = write_app(self.apps, "board", BOARD, {"index.html": "x", "app.js": "y", "notes.md": "private"})
+        folder = write_app(self.apps, "board", BOARD, {"index.html": "x", "app.js": "y", "notes.rst": "private"})
         code, out, err = self.run_check(folder)
         self.assertEqual((code, err), (0, ""))
         for wanted in ("served at /board/", "Sunday games", "anyone with the access code", "anyone signed in",
                        "listed:    no", "files:     2", "collection players", "one per person", "under tables",
-                       "unsupported type: www/notes.md", "ready to pin"):
+                       "unsupported type: www/notes.rst", "ready to pin"):
             self.assertIn(wanted, out)
         self.assertNotIn(BOARD["code"], out + err)
 

@@ -210,6 +210,30 @@ def check_board_files(files, name):
     return problems, themed, pages
 
 
+def _rendered(counts):
+    """What a markdown page renders, as words: '2 headings, 1 link'."""
+    parts = [f"{number} {kind if number != 1 else kind[:-1]}" for kind, number in counts.items() if number]
+    return ", ".join(parts) or "nothing: the page is empty"
+
+
+def check_pages(app):
+    """Problems with a pin's markdown pages: each one not rendered, each thing
+    in a page that does not render as markdown, and each image it names that
+    the pin does not serve. Every one is a problem: what is not rendered as
+    the author meant is better fixed than published."""
+    problems = [f"www/{rel} is not rendered: {why}" for rel, why in app.unrendered]
+    for page in sorted(app.pages.values(), key=lambda page: page.source):
+        if page.findings:
+            problems.append(f"www/{page.source}: these parts will not render as markdown")
+            problems += [f"  line {line}: {message}" for line, message in page.findings]
+        missing = [(line, path) for line, path in page.images if path not in app.files]
+        if missing:
+            problems.append(f"www/{page.source}: these images name files the pin does not serve")
+            problems += [f"  line {line}: {path if apps.SERVABLE_PATH.match(path) else repr(path)}"
+                         for line, path in missing]
+    return problems
+
+
 def _stored_records(path):
     """Rows of a pin's store, read-only. Raises sqlite3.Error if it cannot."""
     connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
@@ -291,6 +315,8 @@ def check(folder, data_dir=None, name=None):
         f"published: {spec['published'] or 'none'}",
         f"files:     {len(app.files)}, {size} bytes",
     ]
+    summary += [f"page:      www/{page.source}, served as {served}: {_rendered(page.counts)}"
+                for served, page in sorted(app.pages.items())]
     for collection, details in spec["collections"].items():
         rules = [f"max {details['max']}"]
         if details["one_per_user"]:
@@ -303,8 +329,11 @@ def check(folder, data_dir=None, name=None):
         summary.insert(6, "theme:     each page's own: a sandboxed page cannot link the board's")
     else:
         problems, themed, pages = check_board_files(app.files, name)
+        themed += len(app.pages)  # a markdown page is the board's, and links its theme
+        pages += len(app.pages)
         summary.insert(6, f"theme:     the board's, linked by {themed} of {pages} page(s)" if themed
                        else f"theme:     its own: no page links {THEME}")
+    problems += check_pages(app)
     if spec["write"] == "none" and spec["collections"]:
         notes.append("collections are declared but write is none: nobody can add entries")
     if data_dir:
