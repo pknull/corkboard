@@ -374,8 +374,17 @@ listing, and nothing of its frontmatter with it.
 The format is small on purpose, because the board has no YAML reader:
 
 - The block is at the very top: the first line is `---`, with nothing before
-  it. A byte-order mark and Windows line endings are fine. A page that begins
-  with a rule writes a blank line or `***` first.
+  it. A byte-order mark and Windows line endings are fine.
+- **A page cannot begin with a horizontal rule written `---`.** A first line
+  of `---` always opens a block, and a page whose block is not what the board
+  reads is refused (see below). To begin a page with a rule, write `***` or
+  `___`, or put text before it.
+- The whole block, from the opening `---` through the closing `---`, is at
+  most **4096 bytes** of UTF-8. A line break counts as one byte and a
+  character as the bytes it takes (a four-byte character counts four), and
+  trailing spaces on a fence line count. The board measures it before it reads
+  any field, so a block over the limit is refused as one fault, on line 1,
+  however it is written.
 - A key is lowercase letters, digits, `-` and `_`, starts with a letter, is at
   most 32 characters, and is written once. The colon comes right after it.
 - A value is one line of text, a number, `true` or `false`, or a list of
@@ -388,8 +397,9 @@ The format is small on purpose, because the board has no YAML reader:
 **Text.** The rest of the line, trimmed. One pair of matching quotes around it,
 single or double, is removed, and the text inside is trimmed again. It is at
 most 200 characters, is not empty, and is one line of plain text: no control
-characters, and it does not start with `{`, because a mapping is not a field.
-A colon inside it is part of it.
+characters, and an unquoted text does not start with `{`, because a mapping is
+not a field (`note: {a: b}` is refused; `note: "{a: b}"`, quoted, is the text
+`{a: b}`). A colon inside it is part of it.
 
 **A list.** A field may hold several entries, written in either of the usual
 forms.
@@ -464,6 +474,17 @@ author's: an unquoted number or boolean is one; to mean text, quote it.
 - The listing writes a float the way Python's JSON encoder does, so
   `0.00001` is carried as `1e-05`: the same number. `check` prints it that
   way.
+
+**A block that is not what the board reads refuses the whole page.** A page
+whose first line is `---` and whose block has a bad line, a repeated or refused
+key, no closing `---`, a value over its limit, too many fields, or more than
+4096 bytes is treated as a pin with a broken `app.json` is: the pin does not
+load, so it is not served (its address answers `503`), it is not on the index
+or in the listing, and `check` refuses it with a problem that names the page
+and the line. Nothing of the block is rendered into any page, so a value can
+never turn up on the page as markup or text. This holds for every markdown page
+of the pin, not only the front page, and for a folder placed without `check`
+just as for one that was checked.
 
 A value is text or data, never markup. A value such as `<script>` is kept as
 those characters and shown nowhere; whatever reads the listing must treat it
@@ -590,11 +611,12 @@ is not checked, and the board serves what it made of each page:
   `index.md` and the pin has no `index.html`, the pin does not load.
 - Two pages for one address, or a pin whose markdown is over the totals above,
   stop the whole pin loading.
-- A page whose frontmatter block is not what the board reads loads and is
-  served, with the block shown as the text written, like any other construct
-  that is not rendered, and it gives no fields: the listing has `{}` for the
-  pin. A block that is never closed is the same: the page is served from its
-  first line as written, and the listing has no fields for it.
+- A page whose first line is `---` and whose frontmatter block is not what
+  the board reads (including a block that is never closed, or over 4096 bytes)
+  stops the whole pin loading, as a broken `app.json` does: the board logs
+  `app NAME: not loaded: www/PAGE: ...` naming the page and the line, answers
+  `503` at the pin's address, and leaves the pin off the index and the listing.
+  Nothing of the block is served.
 
 ### What `check` says
 
@@ -613,13 +635,12 @@ this pin is in /_host/pins.json`, `the fields of www/index.md are in
 private in them` (or `people`) for a listed pin that is not public, or `listed,
 but only the fields of www/index.md are in /_host/pins.json` when only another
 page has fields. It is not printed for a pin with no fields. A block that is
-not what the board reads is a problem:
+not what the board reads is a problem, and the only one `check` reports for
+the pin, because the pin does not load: it names the first fault and says how
+many more there are, so fix it and run `check` again:
 
 ```
-PROBLEM: www/index.md: the frontmatter block is not what the board reads
-  line 3: the key 'Gptzero' is not allowed: a key is lowercase letters, ...
-  line 5: the value of kind is empty: write text after the colon, ...
-  line 9: an item that looks like a mapping (key: value) is not held: ...
+PROBLEM: www/index.md: the frontmatter block that begins on line 1 is not what the board reads: line 3: the key 'Gptzero' is not allowed: a key is lowercase letters, ... (and 2 more); a page that opens with a horizontal rule must write it *** and not ---
 not ready to pin
 ```
 
@@ -662,17 +683,22 @@ GET /_host/pins.json
   reveals nothing about a pin the index does not: an unlisted pin never
   appears, whatever its fields. A signed-in visitor and an admin get the same
   document as anyone.
-- `url` is the pin's address under the board's `public_url`; a board with no
-  public address configured gives the path, `/post/`, instead. `published` is
-  the date or `null`. `access` is `public`, `code` or `people`, which is what
+- `url` is the pin's address under the board's `public_url`, which the host's
+  configuration holds to `https://host[:port]`: no user name or password, path,
+  query or fragment, and at most 255 characters, or the board does not start.
+  **When the host has no `public_url` configured, `url` is a path beginning
+  with `/`, such as `/post/`, and not an absolute address.** The board never
+  builds one from the `Host` or `X-Forwarded-Host` of a request. A page that
+  needs absolute addresses asks the owner to configure `public_url`.
+  `published` is the date or `null`. `access` is `public`, `code` or `people`, which is what
   the index's badge says.
 - `fields` is the frontmatter of the pin's front page, `www/index.md`, keys as
   written, in the order written. **It is given for every pin the listing
   holds, whoever may read the pin**: a listed pin behind a code or a people
   list gives its fields exactly as a public one does, so do not put anything
-  private in them. A pin with no markdown front page, a sandboxed pin, and a
-  pin whose front page has frontmatter that is not what the board reads give
-  `{}`.
+  private in them. A pin with no markdown front page and a sandboxed pin
+  give `{}`. A pin whose frontmatter is not what the board reads does not
+  load, so it is not in the listing at all.
 - A value is a JSON string, number, boolean or, for a list, an array of those,
   by the [rules above](#frontmatter): `rating: 5` is the number `5`,
   `rating: "5"` the string `"5"`, `draft: true` the boolean `true`, and
@@ -683,16 +709,28 @@ GET /_host/pins.json
   address and for a script that fetches it; another site's page cannot read it
   from a browser.
 
-The document is built when pins are loaded or reloaded and kept until a listed
-pin is loaded again, added, removed or changed; a request builds nothing. Its
-size is bounded by the limits on a pin. One entry is at most 99.1 KiB (101,465
-bytes), reached by a pin with an 80-character title, a 200-character
-description, twelve fields that are each a list of 32 items of 64 characters,
-every character four bytes of UTF-8, and a 265-character public address. Twelve
-fields of 200-character text are under 16 KB. A typical entry is a few hundred
-bytes. The board does not limit how many pins it holds, any more than the index
-does, so the document is at most that times the number of listed pins: a
-hundred of the largest would be about 10 MB.
+The document is serialised from the pins as they are loaded, and kept while the
+same pins are listed in the same order at the same public address. The first
+request after the board starts, and the first after a listed pin has been
+added, removed, made listed or unlisted, or changed, serialises it again; every
+other request is answered with the kept bytes. Serialising renders nothing. A
+request does look at each pin's folder, as a request for the index does, and
+loads one that has changed, rendering its markdown, as a request for that pin's
+page would; so the request that first notices a change does that work, and the
+later ones do not.
+
+Its size is bounded by the limits on a pin. **One entry is at most 11,315
+bytes**, reached by a pin with a 32-character name, an 80-character title and
+a 200-character description of four-byte characters, the access word `people`,
+a 255-character public address of characters JSON writes in six bytes (control
+characters; with an ordinary one-byte-a-character address the most is 10,080),
+and twelve fields from a block of 4096 bytes: each byte of the block between
+the fences becomes at most two bytes of JSON (a backslash is written `\\`), and
+a list of 32 items adds 30 more than a text does, which is 8,538 bytes of
+fields at most. Twelve texts of 200 characters are less. A typical entry is a
+few hundred bytes. The board does not limit how many pins it holds, any more
+than the index does, so the document is at most that times the number of listed
+pins: a hundred of the largest would be a little over 1 MB.
 
 ## The client script
 

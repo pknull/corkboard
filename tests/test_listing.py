@@ -490,6 +490,15 @@ class SizeTests(TempDirCase):
         self.assertEqual(len(entry["description"]), 200)
         self.assertEqual(len(text.encode("utf-8")), apps.MAX_LISTING_BYTES_PER_PIN)
 
+    def test_the_worst_entry_with_an_ordinary_address_is_10080_bytes(self):
+        # the docs say so: the address is 255 characters of one byte each, not six
+        write_app(self.apps, "w" * 32, {"title": self.wide * 80, "description": self.wide * 200, "listed": True,
+                                         "published": "2026-12-01", "read": "people"},
+                  {"index.md": self.worst_block()})
+        body = apps.Registry(self.apps, check_interval=0).listing("https://" + "a" * (255 - len("https://")))
+        entry = json.loads(body)["pins"][0]
+        self.assertEqual(len(json.dumps(entry, ensure_ascii=False, separators=(",", ":")).encode("utf-8")), 10080)
+
     def test_the_fields_of_the_worst_entry_are_the_most_a_block_can_give(self):
         _, entry, _ = self.worst_entry()
         fields = json.dumps(entry["fields"], ensure_ascii=False, separators=(",", ":")).encode("utf-8")

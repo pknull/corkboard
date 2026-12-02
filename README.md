@@ -80,7 +80,9 @@ its own small renderer, standard library only, and serves it at the address
 itself is not served, and `x.md` beside `x.html` is refused. The page's title,
 description and date come from `app.json`. Other facts about the page go in
 frontmatter: a first line of `---`, `key: value` lines, and a closing `---`,
-which the board reads and does not show. The board writes the whole page
+which the board reads and does not show. Because a first line of `---` always
+opens a block, a page cannot begin with a horizontal rule written `---`; write
+`***`, or start with text. The board writes the whole page
 around the body: the title, the date, a link back to the index, and the theme,
 with no script and no inline style.
 
@@ -104,18 +106,25 @@ characters), or a list of at most 32 items of at most 64 characters, written
 lines under it. An unquoted `true` or `false` is a boolean and an unquoted
 number such as `5` or `5.5` (no exponent, at most 15 digits) is a number; a
 quoted value is text, and so is anything else, including `null`, `yes`, `007`
-and dates. Nested lists and mappings are refused. `title`, `description` and
+and dates. An unquoted text may not start with `{`; quoted, it may. Nested
+lists and mappings are refused. The whole block, from the first `---` through
+the closing `---`, is at most 4096 bytes of UTF-8. `title`, `description` and
 `published` stay in `app.json`, and `check` says so if one is used. `check`
 prints a page's fields as the listing will carry them. A listed pin's
 frontmatter is public in the listing, even when the page is behind a code, so
 put nothing private in it.
 
-`put` runs `check`. A folder placed some other way is not checked: each of
-those constructs, and a frontmatter block the board does not read, is then
-served as the text written, never as markup, and gives no fields, but an
+A frontmatter block that is not what the board reads (a bad line, a repeated
+or refused key, no closing `---`, too many fields, over 4096 bytes) refuses the
+whole page, and with it the pin, as a broken `app.json` does: the pin does not
+load, answers `503`, is not on the index or in the listing, and `check` names
+the page and the line. Nothing of the block is ever rendered.
+
+`put` runs `check`. A folder placed some other way is not checked: each of the
+other constructs is then served as the text written, never as markup, but an
 HTML comment that is not closed hides the rest of the page and text after `-->`
 is dropped, and a page that is not UTF-8 or is over a limit is not served at
-all.
+all. A malformed frontmatter block stops the pin loading, checked or not.
 
 A page renders when the board loads its pin, once per change, not per request,
 behind the pin's own gate. A page is at most 256 KiB as written and 2 MiB as
@@ -134,10 +143,11 @@ the pins the index lists, in its order, as `{"pins": [{"name", "url", "title",
 frontmatter of a pin's front page, `www/index.md`, with its JSON types, a list
 as an array, for every pin the listing holds, whoever may read the pin (a
 listed pin behind a code gives its fields too); an unlisted pin is not there at
-all. It is built when pins are loaded, not per request, and sends no
-cross-origin header: it is for pages on the board's own address and for a
-script that fetches it. One entry is at most 99.1 KiB, and a typical one a few
-hundred bytes. The shape, the rules and the size are in
+all. It is serialised again when the listed pins change and otherwise served
+from the bytes kept, and sends no cross-origin header: it is for pages on the
+board's own address and for a script that fetches it. `url` is absolute when
+the host has a `public_url`, and a path such as `/post/` when it has none. One
+entry is at most 11,315 bytes, and a typical one a few hundred. The shape, the rules and the size are in
 [Writing a pin](docs/writing-a-pin.md#the-listing-of-pins).
 
 ## Run it
@@ -224,7 +234,7 @@ python3 -m corkboard --apps DIR --data DIR --config host.json --secrets DIR
 
 | Key | Meaning |
 |---|---|
-| `public_url` | The address visitors use, `https://...` with no path. The provider sends people back to `<public_url>/_host/callback/<provider>`; register exactly that with the provider. |
+| `public_url` | The address visitors use, `https://host[:port]` and nothing more: no path, user name or password, query or fragment, and at most 255 characters, or the board does not start. It is also the base of each pin's `url` in `/_host/pins.json`. The provider sends people back to `<public_url>/_host/callback/<provider>`; register exactly that with the provider. |
 | `providers` | One entry per provider. For `google`, `discord` and `github`, `{"client_id": "..."}`. Any other provider gives all of `label`, `client_id`, `authorize_url`, `token_url`, `userinfo_url`, `scope`, `id_field`, `name_fields`. `scope` may be empty when a provider needs no additional permissions. |
 | `admins` | People who may edit or remove any entry, read every pin, and keep each pin's list of people, as `"provider:id"`. |
 

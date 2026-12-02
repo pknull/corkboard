@@ -404,9 +404,9 @@ class Registry:
     def listing(self, public_url):
         """The JSON listing of the pins the index lists, in the index's order:
         bytes. public_url is the host's public address, or "" for none, in
-        which case a pin's url is its path. It is built from the apps as loaded
-        and kept while the same apps are listed in the same order, so a request
-        builds nothing unless a pin has been loaded, added, removed or changed."""
+        which case a pin's url is its path. It is serialised from the apps as loaded
+        and kept while the same apps are listed in the same order at the same
+        address: only the first request after a change serialises it again."""
         shown = tuple(self.listed())
         with self._lock:
             kept = self._document
