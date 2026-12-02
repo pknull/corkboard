@@ -503,6 +503,32 @@ class ConfigTests(TempDirCase):
         self.refuse(good, "client secret", secret=None)
         self.refuse(good, "empty", secret="  \n")
 
+    def test_public_url_refuses_what_would_leak_or_break_an_address(self):
+        """public_url is published in /_host/pins.json and prefixed to every pin's
+        address: it is an origin and nothing more."""
+        good = {"public_url": "https://board.example", "providers": {"google": {"client_id": "abc"}}}
+        for bad in ("https://owner:hunter2@board.example", "https://hunter2@board.example",
+                    "https://:hunter2@board.example", "https://board.example?token=hunter2",
+                    "https://board.example/?token=hunter2", "https://board.example?",
+                    "https://board.example#frag", "https://board.example/#",
+                    "https://board.example/#frag"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(signin.ConfigError) as caught:
+                    self.load(dict(good, public_url=bad))
+                self.assertIn("public_url", str(caught.exception))
+                self.assertNotIn("hunter2", str(caught.exception))
+        longest = "https://" + "a" * 247  # 255 characters
+        self.assertEqual(len(longest), 255)
+        self.assertEqual(self.load(dict(good, public_url=longest))["public_url"], longest)
+        with self.assertRaises(signin.ConfigError) as caught:
+            self.load(dict(good, public_url=longest + "a"))
+        self.assertIn("255", str(caught.exception))
+
+    def test_provider_addresses_may_still_carry_queries(self):
+        config = self.load({"public_url": "https://board.example", "providers": {"google": {
+            "client_id": "abc", "authorize_url": "https://idp.example/auth?tenant=1"}}})
+        self.assertEqual(config["providers"]["google"]["authorize_url"], "https://idp.example/auth?tenant=1")
+
     def test_github_needs_only_a_client_id_and_secret(self):
         config = self.load({"public_url": "https://board.example", "providers": {
             "github": {"client_id": "github-client"}}})

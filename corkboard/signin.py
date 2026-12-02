@@ -83,6 +83,28 @@ def _check_url(value, where):
     raise ConfigError(f"{where} must be an https address")
 
 
+MAX_PUBLIC_URL = 255
+
+
+def _check_public_url(value):
+    """The host's public address: an origin, scheme://host[:port], nothing
+    more. It is published in /_host/pins.json and put in front of every pin's
+    path, so a credential, a query, a fragment or a path in it would be
+    published or would break the address built from it. The message never
+    repeats the value, which may hold a credential."""
+    value = _check_url(value, "public_url").rstrip("/")
+    if len(value) > MAX_PUBLIC_URL:
+        raise ConfigError(f"public_url must be at most {MAX_PUBLIC_URL} characters")
+    parts = urllib.parse.urlsplit(value)
+    if "@" in parts.netloc:
+        raise ConfigError("public_url must not contain a user name or password")
+    if "?" in value or "#" in value:
+        raise ConfigError("public_url must not contain a query or a fragment")
+    if parts.path not in ("", "/"):
+        raise ConfigError("public_url must not contain a path")
+    return value
+
+
 def load_config(path, secrets_dir):
     """Read host.json. Returns {"public_url", "admins", "providers"}."""
     try:
@@ -92,9 +114,7 @@ def load_config(path, secrets_dir):
         raise ConfigError(f"{path} is missing or is not valid JSON") from None
     if not isinstance(raw, dict) or set(raw) - {"public_url", "admins", "providers"}:
         raise ConfigError("host config: only public_url, admins and providers are understood")
-    public_url = _check_url(raw.get("public_url"), "public_url").rstrip("/")
-    if urllib.parse.urlsplit(public_url).path not in ("", "/"):
-        raise ConfigError("public_url must not contain a path")
+    public_url = _check_public_url(raw.get("public_url"))
     admins = raw.get("admins", [])
     if not isinstance(admins, list) or not all(isinstance(a, str) and ":" in a for a in admins):
         raise ConfigError('admins must be a list of "provider:id" strings')
