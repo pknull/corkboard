@@ -54,6 +54,9 @@ ACCEPTED = [
     ("non-ASCII text", block("kind: essai élégant — \U0001f600"),
      [("kind", "essai élégant — \U0001f600")]),
     ("a key may hold digits, - and _", block("a-b_c9: x"), [("a-b_c9", "x")]),
+    ("a key named constructor is a key like any other", block("constructor: x"), [("constructor", "x")]),
+    ("a key named prototype is a key like any other", block("prototype: x"), [("prototype", "x")]),
+    ("a key named hasownproperty is a key like any other", block("hasownproperty: x"), [("hasownproperty", "x")]),
     ("a key of 32 characters", block("k" * 32 + ": x"), [("k" * 32, "x")]),
     ("a value of 200 characters", block("kind: " + "v" * 200), [("kind", "v" * 200)]),
     ("a quoted value of 200 characters", block('kind: "' + "v" * 200 + '"'), [("kind", "v" * 200)]),
@@ -124,16 +127,24 @@ LISTS = [
 ]
 ACCEPTED += LISTS
 
-# What is not a block at all: the page is ordinary markdown, with no fields and nothing refused.
+# What is not a block at all: the page is ordinary markdown, with no fields and nothing refused, and renders
+# as it did before frontmatter existed. Each row: (name, the page, the HTML, the findings), the HTML and findings
+# as the renderer at d853609, before frontmatter, gave them for that page, written out and not computed.
+UNDERLINED = ("an underlined heading is not supported: the line under it is a rule (---) or text (===); "
+              "write the heading as ## Heading")
 NOT_A_BLOCK = [
-    ("no frontmatter", "# Title\n\nBody.\n"),
-    ("a rule that is not the first line", "# Title\n\n---\nkind: essay\n---\n"),
-    ("a blank line before the first ---", "\n---\nkind: essay\n---\n"),
-    ("a space before the first ---", " ---\nkind: essay\n---\n"),
-    ("a longer first rule", "----\nkind: essay\n---\n"),
-    ("a first rule of stars", "***\nkind: essay\n***\n"),
-    ("a first line of 200,000 dashes", "-" * 200000 + "\nBody.\n"),
-    ("an empty page", ""),
+    ("no frontmatter", "# Title\n\nBody.\n", "<h1>Title</h1>\n<p>Body.</p>\n", []),
+    ("a rule that is not the first line", "# Title\n\n---\nkind: essay\n---\n",
+     "<h1>Title</h1>\n<hr>\n<p>kind: essay</p>\n<hr>\n", [(5, UNDERLINED)]),
+    ("a blank line before the first ---", "\n---\nkind: essay\n---\n",
+     "<hr>\n<p>kind: essay</p>\n<hr>\n", [(4, UNDERLINED)]),
+    ("a space before the first ---", " ---\nkind: essay\n---\n",
+     "<hr>\n<p>kind: essay</p>\n<hr>\n", [(3, UNDERLINED)]),
+    ("a longer first rule", "----\nkind: essay\n---\n",
+     "<hr>\n<p>kind: essay</p>\n<hr>\n", [(3, UNDERLINED)]),
+    ("a first rule of stars", "***\nkind: essay\n***\n", "<hr>\n<p>kind: essay</p>\n<hr>\n", []),
+    ("a first line of 200,000 dashes", "-" * 200000 + "\nBody.\n", "<hr>\n<p>Body.</p>\n", []),
+    ("an empty page", "", "", []),
 ]
 
 # What starts as a block and is refused: (name, the page, the line it names, words in the reason).
@@ -144,6 +155,8 @@ REFUSED = [
     ("a key with a dot", block("a.b: essay"), 2, "key"),
     ("a key starting with a digit", block("1a: x"), 2, "key"),
     ("a key starting with an underscore", block("_a: x"), 2, "key"),
+    ("a key named __proto__", block("__proto__: x"), 2, "key"),
+    ("a key named __proto__ among good ones", block("kind: essay", "__proto__: x"), 3, "key"),
     ("a key starting with a dash", block("-a: x"), 2, "key"),
     ("a quoted key", block('"kind": essay'), 2, "key"),
     ("a key of 33 characters", block("k" * 33 + ": x"), 2, "key"),
@@ -260,12 +273,13 @@ class ReadingTests(TempDirCase):
             with self.subTest(name):
                 self.assertIn(render(text).html, bare, name)
 
-    def test_what_is_not_a_block_renders_as_it_does_without_this_feature(self):
-        for name, text in NOT_A_BLOCK:
+    def test_what_is_not_a_block_renders_as_it_did_before_this_feature(self):
+        for name, text, html, findings in NOT_A_BLOCK:
             with self.subTest(name):
                 rendered = render(text)
+                self.assertEqual(rendered.html, html, name)
+                self.assertEqual(list(rendered.findings), findings, name)
                 self.assertEqual(list(rendered.fields), [], name)
-                self.assertEqual([m for _, m in rendered.findings if "frontmatter" in m], [], name)
 
     def test_a_first_rule_is_still_a_rule_when_a_blank_line_comes_first(self):
         rendered = render("\n---\nkind: essay\n---\n")
@@ -349,11 +363,24 @@ class LoadedTests(TempDirCase):
         self.assertIn("<h1>Legacy</h1>", page)
 
     def test_a_page_with_no_frontmatter_is_served_exactly_as_it_was_before(self):
-        text = "# Legacy\n\nThe *first* post.\n\n---\n\nAfter a rule.\n"
-        app = self.load(text)
-        expected = markdown.document(POST["title"], POST["published"], markdown.render(text.encode()).html)
-        self.assertEqual(app.pages["index.html"].body, expected.encode("utf-8"))
+        app = self.load("# Legacy\n\nThe *first* post.\n\n---\n\nAfter a rule.\n")
+        # the page as the board served it at d853609, before frontmatter, written out
+        before = ('<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
+                  '<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>Legacy</title>\n'
+                  '<link rel="stylesheet" href="/_host/theme.css">\n</head>\n<body>\n<main>\n<article>\n<header>\n'
+                  '<h1>Legacy</h1>\n<p class="cb-muted"><time datetime="2026-08-09">2026-08-09</time></p>\n'
+                  '</header>\n<h1>Legacy</h1>\n<p>The <em>first</em> post.</p>\n<hr>\n<p>After a rule.</p>\n'
+                  '</article>\n</main>\n<footer>\n<p><a href="/">Back to the board</a></p>\n</footer>\n'
+                  '</body>\n</html>\n')
+        self.assertEqual(app.pages["index.html"].body.decode("utf-8"), before)
         self.assertEqual(app.pages["index.html"].fields, ())
+
+    def test_a_page_with_a_good_block_is_served_as_the_same_page_without_it(self):
+        app = self.load(block("kind: essay", "gptzero: x", body="# Legacy\n\nThe *first* post.\n\n---\n\nAfter a rule.\n"))
+        self.assertIn("<h1>Legacy</h1>\n<p>The <em>first</em> post.</p>\n<hr>\n<p>After a rule.</p>\n",
+                      app.pages["index.html"].body.decode("utf-8"))
+        bare = self.load("# Legacy\n\nThe *first* post.\n\n---\n\nAfter a rule.\n")
+        self.assertEqual(app.pages["index.html"].body, bare.pages["index.html"].body)
 
     def test_the_page_keeps_its_fields(self):
         app = self.load(block("kind: essay", "gptzero: x"))
@@ -498,7 +525,7 @@ class ListCheckTests(TempDirCase):
 TYPED = [
     # numbers
     ("5", 5, "5"), ("0", 0, "0"), ("-5", -5, "-5"), ("42", 42, "42"), ("-0", 0, "0"),
-    ("5.0", 5.0, "5.0"), ("0.5", 0.5, "0.5"), ("-0.5", -0.5, "-0.5"), ("-5.25", -5.25, "-5.25"),
+    ("5.0", 5.0, "5.0"), ("0.10", 0.1, "0.1"), ("1.50", 1.5, "1.5"), ("0.5", 0.5, "0.5"), ("-0.5", -0.5, "-0.5"), ("-5.25", -5.25, "-5.25"),
     ("0.0", 0.0, "0.0"), ("-0.0", -0.0, "-0.0"), ("3.14159", 3.14159, "3.14159"), ("10", 10, "10"),
     ("  5  ", 5, "5"),
     # fifteen significant digits is the most

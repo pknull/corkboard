@@ -289,6 +289,57 @@ class RequestTests(ListingCase):
         cookie = self.cookie_from(headers)
         self.assertEqual(self.request("GET", "/_host/pins.json", headers={"Cookie": cookie})[2], anyone)
 
+    def test_a_range_request_gets_the_whole_document_with_200(self):
+        status, _, whole = self.listing()
+        for header in ("bytes=0-10", "bytes=5-", "bytes=-20", "bytes=0-1,3-4", "bytes=999999-"):
+            with self.subTest(header):
+                status, headers, body = self.listing(headers={"Range": header})
+                self.assertEqual(status, 200)
+                self.assertEqual(body, whole)
+                self.assertNotIn("content-range", headers)
+
+    def test_a_conditional_request_gets_the_whole_document_with_200(self):
+        status, headers, whole = self.listing()
+        for name, value in (("If-None-Match", '"anything"'), ("If-None-Match", "*"),
+                            ("If-Modified-Since", "Wed, 21 Oct 2037 07:28:00 GMT"),
+                            ("If-Match", '"anything"'), ("If-Unmodified-Since", "Wed, 21 Oct 1970 07:28:00 GMT"),
+                            ("If-Range", '"anything"')):
+            with self.subTest(name=name, value=value):
+                got_status, got_headers, body = self.listing(headers={name: value})
+                self.assertEqual(got_status, 200)
+                self.assertEqual(body, whole)
+        etag = headers.get("etag")
+        if etag:  # the listing offers none; if it ever does, naming it must still not give a 304
+            self.assertEqual(self.listing(headers={"If-None-Match": etag})[0], 200)
+
+    def test_a_hostile_host_or_forwarded_host_does_not_change_a_url(self):
+        status, _, normal = self.listing()
+        for headers in ({"Host": "evil.example"}, {"X-Forwarded-Host": "evil.example"},
+                        {"X-Forwarded-Host": "evil.example", "X-Forwarded-Proto": "http"},
+                        {"Host": "evil.example", "X-Forwarded-Host": "evil.example:8080", "Forwarded": "host=evil.example"},
+                        {"Host": "owner:password@evil.example"}):
+            with self.subTest(headers=headers):
+                status, _, body = self.listing(headers=headers)
+                self.assertEqual(body, normal)
+                self.assertNotIn(b"evil.example", body)
+                self.assertTrue(all(pin["url"].startswith(BASE + "/") for pin in json.loads(body)["pins"]))
+
+    def test_a_number_is_written_as_the_shortest_float_that_reads_back(self):
+        write_app(self.apps, "beta", {"title": "Beta", "listed": True},
+                  {"index.md": block("a: 0.10", "b: 1.50", "c: 5.0", "d: [0.10, 2.50]")})
+        body = self.listing()[2]
+        self.assertIn(b'"fields":{"a":0.1,"b":1.5,"c":5.0,"d":[0.1,2.5]}', body)
+
+    def test_a_key_named_constructor_is_given_and_proto_is_refused_to_the_page(self):
+        write_app(self.apps, "beta", {"title": "Beta", "listed": True},
+                  {"index.md": block("constructor: x", "prototype: y", "hasownproperty: z")})
+        self.assertIn(b'"fields":{"constructor":"x","prototype":"y","hasownproperty":"z"}', self.listing()[2])
+        write_app(self.apps, "beta", {"title": "Beta", "listed": True},
+                  {"index.md": block("kind: essay", "__proto__: x")})
+        self.assertNotIn("beta", self.pins())
+        self.assertEqual(self.get("/beta/")[0], 503)
+        self.assertNotIn(b"__proto__", self.listing()[2])
+
     def test_the_reply_is_valid_json_for_whatever_the_pins_hold(self):
         json.loads(self.listing()[2])
 
@@ -298,6 +349,15 @@ class NoAddressConfiguredTests(ServerCase):
         write_app(self.apps, "alpha", {"title": "Alpha", "listed": True}, {"index.md": block("kind: essay")})
         status, headers, body = self.request("GET", "/_host/pins.json")
         self.assertEqual(json.loads(body)["pins"][0]["url"], "/alpha/")
+
+    def test_a_hostile_host_or_forwarded_host_does_not_change_that_url(self):
+        write_app(self.apps, "alpha", {"title": "Alpha", "listed": True}, {"index.md": block("kind: essay")})
+        for headers in ({"Host": "evil.example"}, {"X-Forwarded-Host": "evil.example"},
+                        {"Host": "evil.example", "X-Forwarded-Host": "evil.example", "X-Forwarded-Proto": "https"}):
+            with self.subTest(headers=headers):
+                status, _, body = self.request("GET", "/_host/pins.json", headers=headers)
+                self.assertEqual(json.loads(body)["pins"][0]["url"], "/alpha/")
+                self.assertNotIn(b"evil.example", body)
 
     def test_an_empty_board_has_an_empty_list(self):
         status, headers, body = self.request("GET", "/_host/pins.json")
@@ -325,12 +385,20 @@ class WhenItIsBuiltTests(ListingCase):
 
     def test_a_pin_taken_down_leaves_the_document(self):
         import shutil
+        before = self.listing()[2]  # the document is built and kept, with the pin in it
+        self.assertIn("beta", self.pins())
         shutil.rmtree(self.apps + "/beta")
         self.assertNotIn("beta", self.pins())
+        self.assertNotEqual(self.listing()[2], before)
+        self.assertIn(b'"name":"alpha"', self.listing()[2])  # and the others are still there
 
     def test_a_pin_made_unlisted_leaves_the_document(self):
+        before = self.listing()[2]
+        self.assertIn("beta", self.pins())
         write_app(self.apps, "beta", {"title": "Beta", "listed": False}, {"index.md": block("kind: draft")})
         self.assertNotIn("beta", self.pins())
+        self.assertNotEqual(self.listing()[2], before)
+        self.assertIn(b'"name":"alpha"', self.listing()[2])
 
     def test_the_public_address_is_part_of_what_the_document_is_built_from(self):
         one = self.host.registry.listing("https://one.example")
@@ -338,13 +406,37 @@ class WhenItIsBuiltTests(ListingCase):
         self.assertIn(b"https://one.example/alpha/", one)
         self.assertIn(b"https://two.example/alpha/", two)
 
-    def test_requests_do_not_render_pages(self):
+    def test_requests_for_the_listing_do_not_render_pages(self):
         from unittest import mock
         from corkboard import markdown
-        self.listing()
-        with mock.patch.object(markdown, "render", side_effect=AssertionError("rendered on a request")):
+        status, _, first = self.listing()
+        self.assertEqual(status, 200)
+        names = [pin["name"] for pin in json.loads(first)["pins"]]
+        self.assertIn("alpha", names)
+        # If rendering ran on a request it would raise; Registry.get would turn that into a pin that did
+        # not load, and the document would lose it. So the replies are what show it, and so does the count.
+        with mock.patch.object(markdown, "render", side_effect=AssertionError("rendered on a request")) as render:
             for _ in range(3):
-                self.listing()
+                status, _, body = self.listing()
+                self.assertEqual(status, 200)
+                self.assertEqual(body, first)
+                self.assertEqual(self.get("/alpha/")[0], 200)
+            self.assertEqual(render.call_count, 0)
+
+    def test_the_test_above_would_notice_rendering(self):
+        # The same setting with a folder that changed: the render runs, is refused by the patch, and the
+        # pin drops out of the document, which the replies show.
+        from unittest import mock
+        from corkboard import markdown
+        first = self.listing()[2]
+        time.sleep(0.01)
+        write_app(self.apps, "beta", {"title": "Beta", "description": "Undated", "listed": True},
+                  {"index.md": block("kind: changed")})
+        with mock.patch.object(markdown, "render", side_effect=AssertionError("rendered")) as render:
+            body = self.listing()[2]
+            self.assertGreater(render.call_count, 0)
+        self.assertNotEqual(body, first)
+        self.assertNotIn("beta", [pin["name"] for pin in json.loads(body)["pins"]])
 
 
 class SizeTests(TempDirCase):
