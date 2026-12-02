@@ -366,6 +366,80 @@ class HostTests(BackCase):
                         self.assertEqual(shown, host)
 
 
+BOARD = "https://board.example.org"
+# On this board, paths a browser resolves to another one, or that are not plainly the one written.
+UNPLAIN = (
+    "/x/%2e%2e/post/", "/x/../",  # the reviewer's two
+    "/x/../post/", "/x/%2E%2E/post/", "/x/.%2e/post/", "/x/%2E./post/", "/x/%2e%2E", "/x/..",
+    "/./post/", "/%2e/post/", "/%2E", "/.", "/post/.", "/post/%2e", "/shelf/../post/more.html", "/shelf/./",
+    "//", "//post/", "/post//", "/shelf//x",
+    "/%5c", "/post%5C", "/x%5c..%5cpost/", "/x/..%5Cpost/", "/shelf/%5c%5cother.example.org",
+)
+# These only look like them: each is a page of this board, followed as written.
+PLAIN_PATHS = ("/shelf/...", "/shelf/.well-known", "/shelf/a..b", "/shelf/%2e%2e%2e", "/shelf/%252e%252e/",
+               "/shelf/?next=/../%5c//", "/shelf", "/shelf/%2f")
+
+
+class OwnAddressTests(BackCase):
+    host_options = {"config": {"public_url": BOARD, "admins": [], "providers": {}}}
+
+    def test_a_board_path_that_is_not_plain_is_answered_as_none(self):
+        for path in BOTH:
+            for written in UNPLAIN:
+                with self.subTest(path=path, written=written):
+                    self.assert_none_given(path, self.fetch(path, BOARD + written))
+
+    def test_the_page_itself_however_the_server_would_come_to_it_is_none(self):
+        itself = {PAGE: ("/post", "/post/", "/post#part", "/post?v=2", ":443/post/", ":443/post"),
+                  INDEX: ("", "/", "?", ":443", ":443/")}
+        for path, written in itself.items():
+            for rest in written:
+                with self.subTest(path=path, rest=rest):
+                    self.assert_none_given(path, self.fetch(path, BOARD + rest))
+                    self.assert_none_given(path, self.fetch(path, "HTTPS://board.example.org" + rest))
+
+    def test_a_plain_path_of_the_board_is_followed_as_written(self):
+        for path in BOTH:
+            for written in PLAIN_PATHS:
+                with self.subTest(path=path, written=written):
+                    self.assertEqual(self.link_of(self.fetch(path, BOARD + written)[2]),
+                                     back(BOARD + written, "Back", rel=False))
+
+    def test_another_site_s_paths_are_its_own_affair(self):
+        for path in BOTH:
+            for written in ("/x/%2e%2e/post/", "/x/../", "//post/", "/x%5cy"):
+                with self.subTest(path=path, written=written):
+                    self.assertEqual(self.link_of(self.fetch(path, OTHER[:-1] + written)[2]),
+                                     back(OTHER[:-1] + written, "Back to other.example.org"))
+
+
+class OwnAddressSpellingTests(BackCase):
+    """The board's own address is brought to the same form as the Referer."""
+
+    host_options = {"config": {"public_url": "https://Board.Example.ORG:0443", "admins": [], "providers": {}}}
+
+    def test_the_configured_address_is_compared_in_the_same_form(self):
+        self.assert_none_given(PAGE, self.fetch(PAGE, BOARD + "/post/"))
+        self.assert_none_given(INDEX, self.fetch(INDEX, BOARD + "/"))
+        self.assertEqual(self.link_of(self.fetch(PAGE, BOARD + "/shelf/")[2]),
+                         back(BOARD + "/shelf/", "Back", rel=False))
+
+
+class HostHeaderTests(BackCase):
+    """With no public_url the board's address is the name the request was made to."""
+
+    def test_the_name_the_request_was_made_to_is_compared_in_the_same_form(self):
+        for host, referer in (("LOCALHOST:8080", "http://localhost:8080/post/"),
+                              ("localhost:80", "http://localhost/post"),
+                              ("[::1]:8080", "http://[::1]:8080/x/%2e%2e/post/"),
+                              ("[::1]:8080", "http://[0:0:0:0:0:0:0:1]:8080/post/")):
+            with self.subTest(host=host, referer=referer):
+                status, _, body = self.wire(f"GET {PAGE} HTTP/1.1\r\nHost: {host}\r\n"
+                                            f"Referer: {referer}\r\n\r\n".encode())
+                self.assertEqual(status, 200)
+                self.assertEqual(self.link_of(body), HOME)
+
+
 class RefusedTests(BackCase):
     def test_each_refused_referer_is_answered_as_none(self):
         for path in BOTH:

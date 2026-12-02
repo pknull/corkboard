@@ -403,6 +403,13 @@ leading zero. Nothing is corrected: an upper-case host, any other IP address or
 any other spelling counts as no referrer. A board reached by another IP address
 therefore never shows "Back".
 
+A referrer that is a page of this board is also not followed when its path has a
+`.` or `..` segment in any spelling (`%2e` counts as a dot), an empty segment
+(`//`) or an encoded backslash (`%5c`). It is the page being served when it has
+that page's path and query once both addresses are in the same form: scheme and
+host in lower case, the scheme's own port dropped, and a pin's name without its
+slash read as `/name/` with no query, which is where the board redirects it.
+
 Because the page now differs by who asks, every markdown page and the index say
 `Vary: Referer`. A markdown page whose link follows the `Referer` is
 `Cache-Control: private, no-cache`, so no shared cache keeps it; one with the

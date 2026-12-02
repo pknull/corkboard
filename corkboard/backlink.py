@@ -8,9 +8,11 @@ plain absolute http or https address with a host and no user name, no longer
 than MAX_REFERRER characters, of printable ASCII without a space, quote, angle
 bracket or backslash, and not the address of the page being served. The host and
 port must be spelled as a browser serialises them, so that a browser goes where
-the label says: nothing odd is corrected. The address is never copied: it is
-written again from its parts, without the fragment or the scheme's own port.
-Anything else is as if no Referer had been sent.
+the label says: nothing odd is corrected. On this board the path must be plain
+as well (UNPLAIN), so that comparing it with the page's own says where it leads.
+The address is never copied: it is written again from its parts, without the
+fragment or the scheme's own port. Anything else is as if no Referer had been
+sent.
 """
 
 import html
@@ -27,6 +29,8 @@ UNUSABLE = re.compile(r"""[^!-~]|["'<>\\]""")
 # A host, maybe in brackets, and maybe a port. No @, so no user name.
 AUTHORITY = re.compile(r"(\[[^\[\]]*\]|[^\[\]:@]+)(?::([0-9]{0,5}))?\Z")
 SENT_PORT = re.compile(r"[1-9][0-9]*\Z")  # as a browser writes one
+# In a path of this board: an empty segment, an encoded backslash, or a segment . or .. in any spelling.
+UNPLAIN = re.compile(r"//|%5c|/(?:\.|%2e){1,2}(?=/|\Z)", re.IGNORECASE)
 DEFAULT_PORTS = {"http": 80, "https": 443}
 LINK = '<nav class="cb-back"><a href="{href}"{rel}>{label}</a></nav>\n'
 HOME = LINK.format(href="/", rel="", label="Back to the board")
@@ -87,6 +91,17 @@ def _on_board(found, public_url, host_header):
     return here is not None and (found.host, found.port) == _normal(found.scheme, *here.groups())
 
 
+def _served(path, query):
+    """(path, query) of the page of this board that is answered for these: no
+    path is /, and a pin's name without its slash is sent on to /name/, which
+    drops the query."""
+    if not path:
+        return "/", query
+    if path != "/" and path.count("/") == 1:
+        return f"{path}/", ""
+    return path, query
+
+
 def link(headers, target, public_url, fallback, sound):
     """(markup, followed) for the page asked for at target, the request's path
     and query. sound is False for a request whose header lines had a fault: the
@@ -102,8 +117,8 @@ def link(headers, target, public_url, fallback, sound):
     if found is not None and _on_board(found, public_url, headers.get("Host", "")):
         here = True
         path, _, query = target.partition("#")[0].partition("?")
-        if (found.path or "/", found.query) == (path, query):
-            found = None  # a link to the page it is on is no use
+        if UNPLAIN.search(found.path) or _served(found.path, found.query) == _served(path, query):
+            found = None  # not plainly another page, and a link to the page it is on is no use
     if found is None:
         return HOME if fallback else "", False
     label = "Back"
