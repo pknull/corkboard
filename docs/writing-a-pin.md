@@ -319,9 +319,11 @@ post/
 ```
 
 The page's title, description and date come from `app.json` and from nowhere
-else. A markdown page has no frontmatter: a file that starts with a block such
-as `---` / `title: ...` / `---` is refused, and `check` says to move those
-facts into `app.json`.
+else. A markdown page has no frontmatter. `check` refuses a file whose first
+line is `---` when a line before the next `---` or `...` line is written
+`key:` with the key bare or in single or double quotes, and says to move those
+facts into `app.json`. Frontmatter written any other way, such as a block with
+no `key:` line, is not recognised and is read as markdown.
 
 The board writes the whole page: the pin's title as its heading, the
 `published` date under it when there is one, the rendered body, and a link
@@ -384,8 +386,11 @@ Each of these shows as the text written, never as markup, and `check` refuses
 the page and names the line:
 
 - raw HTML, such as `<b>` or `<div>`: shown as text, never passed through
-- tables, footnotes, reference-style links (`[text][label]`), attribute lists
-  (`{: .class}`) and definition lists (`Term` / `: meaning`)
+- tables, footnotes and reference-style links (`[text][label]`)
+- attribute lists: `{: ...}`, or `{#id ...}` or `{.class ...}`, on one line,
+  of any length
+- definition lists: a line starting `: ` under a term line, or after a blank
+  line that follows a paragraph
 - autolinks such as `<https://example.org>`: write `[text](address)`
 - headings underlined with `===` or `---` (the `---` line becomes a rule)
 - code indented by four spaces: fence it
@@ -402,8 +407,11 @@ A link may go to `http:`, `https:` or `mailto:`, to a path on this site
 `../index.html` from a page in a folder). An image may use the same, except
 `mailto:`. Anything else is shown as the text written and refused by `check`:
 `javascript:`, `data:` and every other scheme, an address starting `//`, one
-holding a backslash, a control character or a character reference, and a
-relative address whose `..` climbs out of the pin.
+holding a backslash, a control character or a character reference, a relative
+address whose `..` climbs out of the pin, and a relative address whose path
+holds a `%`. The board decodes nothing in a path, so `%61.png` asks for a file
+named `%61.png`, not `a.png`: write the character. (A `?query` or `#fragment`
+may hold a `%`.)
 
 An image shows a file in the pin's folder as it is; the board resizes nothing.
 `check` refuses a page whose image names a file the pin does not serve. An
@@ -412,13 +420,36 @@ policy loads images only from the board: put the file in the pin.
 
 ### Limits
 
-A page is at most 256 KiB as written and 2 MiB rendered; a pin's markdown
-pages together are at most 1 MiB as written and 4 MiB rendered. A page over
-its limit, or not UTF-8, is not rendered, and `check` refuses it. Containers
-nest as said above and emphasis 16 deep; deeper emphasis shows its asterisks.
-Rendering takes time in proportion to the page, whatever is written in it: a
-200 KB page built to be slow renders in well under a second. Pages render one
-at a time across the board.
+A page is at most 256 KiB as written and 2 MiB as served, which counts the
+whole page: the rendered body and the title, date and link the board writes
+around it. A pin's markdown pages together are at most 1 MiB as written and
+4 MiB as served. A page over its limit, or not UTF-8, is not rendered, and
+`check` refuses it. Containers nest as said above and emphasis 16 deep; deeper
+emphasis shows its asterisks. Where a page's links and emphasis would take
+unusual work to read, the rest of that paragraph shows as written and `check`
+says so. The board's tests render pages built to be slow, at the size limit,
+and fail if one takes more than a second; that is a test, not a promise about
+every page. Pages render one at a time across the board.
+
+### A folder placed without `check`
+
+`put` runs `check` and does not place a folder with a problem. A folder that
+reaches the board another way, such as one copied into its `apps/` directory,
+is not checked, and the board serves what it made of each page:
+
+- Everything listed under *What is not rendered* and *Addresses* is served as
+  the text written, and nothing is passed through as markup. Two of them also
+  leave text out: an HTML comment that is not closed hides every line from the
+  comment to the end of the page, and text after `-->` on a comment's last line
+  is dropped. A reader of the page is not told about either.
+- An image from another site is served as an image the browser will not load.
+  An image that names a file the pin does not serve is served as an image that
+  does not show.
+- A page that is not UTF-8, is over a limit above, or is in a sandboxed pin is
+  not served: its address answers 404 and the board logs why. If that is
+  `index.md` and the pin has no `index.html`, the pin does not load.
+- Two pages for one address, or a pin whose markdown is over the totals above,
+  stop the whole pin loading.
 
 ### What `check` says
 

@@ -88,14 +88,23 @@ escapes, abbreviation definitions (`*[BBSes]: Bulletin Board Systems`) and
 comments, which are left out. Raw HTML, tables, footnotes, reference-style
 links, attribute lists, definition lists, autolinks, underlined headings,
 indented code and character references show as the text written, and `check`
-refuses the page and names the line. A link or image may go only to `http:`,
-`https:`, `mailto:` (links only), this site, or a file in the pin; any other
-address shows as text and is refused.
+refuses the page and names the line, as it does for a page starting with
+frontmatter (a `---` line, then a `key:` line, bare or quoted). A link or image
+may go only to `http:`, `https:`, `mailto:` (links only), this site, or a file
+in the pin, and a relative path may not be percent-encoded (the board decodes
+nothing); any other address shows as text and is refused.
+
+`put` runs `check`. A folder placed some other way is not checked: each of
+those constructs is then served as the text written, never as markup, but an
+HTML comment that is not closed hides the rest of the page and text after `-->`
+is dropped, and a page that is not UTF-8 or is over a limit is not served at
+all.
 
 A page renders when the board loads its pin, once per change, not per request,
-behind the pin's own gate. A page is at most 256 KiB as written and 2 MiB
-rendered, a pin's pages together 1 MiB and 4 MiB, and rendering takes time in
-proportion to the page whatever is in it. A sandboxed pin's markdown is not
+behind the pin's own gate. A page is at most 256 KiB as written and 2 MiB as
+served, whole, a pin's pages together 1 MiB and 4 MiB. The renderer limits the
+work it does on a page, and its tests time pages built to be slow against a
+fixed bound; it makes no promise about time. A sandboxed pin's markdown is not
 rendered. The full list, and what each refusal looks like, is in
 [Writing a pin](docs/writing-a-pin.md#markdown-pages).
 

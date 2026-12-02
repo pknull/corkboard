@@ -18,8 +18,7 @@ A markdown page, www/x.md, is rendered when its folder is loaded and kept with
 the app as the complete page www/x.html would have been: the registry already
 loads a folder once per change, so a page is rendered once per change and not
 on every request. The .md file itself is never among the files served. Pages
-render one at a time across the board, so their memory does not add up; a
-render takes well under a second even for a hostile page.
+render one at a time across the board, so their memory does not add up.
 """
 
 import datetime
@@ -220,6 +219,11 @@ def _render_pages(manifest, sources, files, log, name):
             unrendered.append((rel, str(problem)))
             continue
         body = markdown.document(manifest["title"], manifest["published"], rendered.html).encode("utf-8")
+        if len(body) > markdown.MAX_OUTPUT_BYTES:
+            # the limit on a page is on the page served, not only on the body the renderer made
+            unrendered.append((rel, f"rendered, with the page written around it, it would be larger than "
+                                    f"{_size(markdown.MAX_OUTPUT_BYTES)}"))
+            continue
         total += len(body)
         if total > MAX_RENDERED_BYTES:
             raise _NotLoaded(f"its markdown pages come to more than {_size(MAX_RENDERED_BYTES)} rendered")

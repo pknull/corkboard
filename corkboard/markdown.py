@@ -26,27 +26,31 @@ Addresses: a link may go to http:, https: or mailto:, or to a relative address
 that stays inside the pin or names a path on the site (/...). An image may use
 the same, except mailto:. Anything else, including javascript:, data:,
 protocol-relative addresses, backslashes, control characters, a scheme hidden
-in a relative address, and .. that climbs out of the pin, leaves the link or
+in a relative address, a % in a relative path (the board decodes nothing),
+and .. that climbs out of the pin, leaves the link or
 image as the text written. An image from another site is rendered but reported:
 the board's content policy does not load it.
 
 Bounds, for hostile input. A page's source is at most MAX_SOURCE_BYTES and its
-rendering at most MAX_OUTPUT_BYTES: rendering stops as soon as it would pass
-that. Containers nest at most MAX_QUOTE_DEPTH blockquotes and MAX_LIST_DEPTH
-lists deep; emphasis deeper than MAX_EMPHASIS_DEPTH shows its delimiters. Nothing
-recurses on the input. The scanning that can repeat over the same text (link
-addresses and titles, the search back for an emphasis opener) is charged to a
+rendering at most MAX_OUTPUT_BYTES: rendering stops as soon as the body would
+pass that, and the board applies the same limit again to the complete page, the
+body with the page written around it (apps.load). Containers nest at most
+MAX_QUOTE_DEPTH blockquotes and MAX_LIST_DEPTH lists deep; emphasis deeper than
+MAX_EMPHASIS_DEPTH shows its delimiters. Nothing recurses on the input. The
+scanning that can repeat over the same text (link addresses and titles, the
+search back for an emphasis opener) is charged to a
 budget of WORK_PER_CHARACTER steps per character of each paragraph; when it runs
 out, the rest of that paragraph's links and emphasis show as written, and that
-is reported. Everything else is a single pass or a sorted lookup, so the time
-taken grows in proportion to the size of the page.
+is reported. Everything else is meant to be a single pass or a sorted lookup,
+and each regular expression below says why a failed match cannot be retried
+over the same text. That is the design, not a measured guarantee: the tests
+time a few worst cases at the size limit against a fixed bound.
 """
 
 import html
 import html.entities
 import re
 import unicodedata
-import urllib.parse
 from bisect import bisect_left, bisect_right
 
 MAX_SOURCE_BYTES = 256 * 1024
@@ -66,37 +70,63 @@ REPLACEMENT = "\N{REPLACEMENT CHARACTER}"
 BYTE_ORDER_MARK = "\N{ZERO WIDTH NO-BREAK SPACE}"
 PUNCTUATION = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 
-CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
-FRONT_KEY = re.compile(r"[A-Za-z_][\w-]*[ \t]*:")
-ATX = re.compile(r"#{1,6}(?:[ \t]+|$)")
-FENCE = re.compile(r"`{3,}(?!.*`)|~{3,}")
+# The patterns below are matched against text the author controls, so none may
+# be retried many ways over the same text. Each says why it cannot, where that
+# is not plain. A quantifier written ++, *+ or {n,}+ never gives back what it
+# took; a plain greedy one is used only where what follows cannot match what it
+# could give back, so a failure costs a step for each character, once.
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")  # one character class
+# A key is bare or quoted; [\w-]* and [ \t]* share no character, so a failure at the colon gives
+# back at most the run once. Possessive in the quoted forms.
+FRONT_KEY = re.compile(r"(?:[A-Za-z_][\w-]*+|\"[^\"\n]*+\"|'[^'\n]*+')[ \t]*+:")
+ATX = re.compile(r"#{1,6}(?:[ \t]+|$)")  # at most six #, then spaces with nothing after them to fail
+# A backtick fence's info string holds no backtick. The run of backticks is taken whole and never
+# given back (a shorter run would leave a backtick in front of the lookahead, which fails the same
+# way), so the lookahead reads the rest of the line once. Written as {3,} alone, the failure was
+# retried for every shorter run and the page cost the square of its length.
+FENCE = re.compile(r"`{3,}+(?!.*`)|~{3,}")
+# {3,} gives back a backtick at a time only to meet another backtick, which [ \t]*$ rejects at
+# once; the cost of a failure is the run plus the spaces after it, once.
 CLOSING_FENCE = re.compile(r"(?:`{3,}|~{3,})(?=[ \t]*$)")
+# Each repeat starts with its own marker, which a space cannot be, so spaces split only one way;
+# a failure at $ costs a step for each character, once.
 RULE = re.compile(r"(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")
-DASHES = re.compile(r"-+[ \t]*$")
-UNDERLINE = re.compile(r"(?:=+|-+)[ \t]*$")
+DASHES = re.compile(r"-+[ \t]*$")  # one run, then spaces, then the end: a failure gives back the run once
+UNDERLINE = re.compile(r"(?:=+|-+)[ \t]*$")  # the same, the alternatives start on different characters
 BULLET = re.compile(r"[*+-]")
-ORDERED = re.compile(r"([0-9]{1,9})([.)])")
-ABBREVIATION = re.compile(r"\*\[([^\]\n]++)\]:[ \t]*+(.*)")
-DEFINITION = re.compile(r":[ \t]+\S")
-TABLE_RULE = re.compile(r"\|?[ \t]*+:?-++:?[ \t]*+(?:\|[ \t]*+:?-++:?[ \t]*+)*+\|?[ \t]*$")
+ORDERED = re.compile(r"([0-9]{1,9})([.)])")  # at most nine digits
+ABBREVIATION = re.compile(r"\*\[([^\]\n]++)\]:[ \t]*+(.*)")  # possessive; nothing after it can fail
+DEFINITION = re.compile(r":[ \t]+\S")  # the spaces are given back once if no character follows them
+TABLE_RULE = re.compile(r"\|?[ \t]*+:?-++:?[ \t]*+(?:\|[ \t]*+:?-++:?[ \t]*+)*+\|?[ \t]*$")  # possessive throughout
+# The text of a name or label cannot contain the character that ends it, so what a failure gives
+# back is never the end. Matched at a paragraph's first line only.
 FOOTNOTE_DEFINITION = re.compile(r"\[\^[^\]\s]+\]:")
 REFERENCE_DEFINITION = re.compile(r"\[(?!\^)([^\]]+)\]:")
 
-ORDINARY = re.compile(r"[^\\`*_\[\]!<&{\n]+")
-BACKTICKS = re.compile(r"`+")
-COMMENT_END = re.compile(r"(?=-->)")
-FOOTNOTE = re.compile(r"\[\^[^\]\s]{1,64}\]")
-ATTRIBUTE_LIST = re.compile(r"\{:[^{}\n]{0,200}\}|\{[ \t]*[#.][A-Za-z_][^{}\n]{0,200}\}")
-CHARACTER_REFERENCE = re.compile(r"&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|([A-Za-z][A-Za-z0-9]{1,31}));")
+ORDINARY = re.compile(r"[^\\`*_\[\]!<&{\n]+")  # one class; nothing follows it to fail
+BACKTICKS = re.compile(r"`+")  # one class; used with finditer, once over the text
+COMMENT_END = re.compile(r"(?=-->)")  # a literal; used with finditer, once over the text
+FOOTNOTE = re.compile(r"\[\^[^\]\s]{1,64}\]")  # at most 64 characters, from each [
+# An attribute list is read to the end of its line, but stops at the first brace, so the next
+# attempt, from that brace, starts where this one stopped: the reading over all the { of a line
+# costs the length of the line. It was limited to 200 characters, and a longer one passed unreported.
+ATTRIBUTE_LIST = re.compile(r"\{:[^{}\n]*+\}|\{[ \t]*+[#.][A-Za-z_][^{}\n]*+\}")
+CHARACTER_REFERENCE = re.compile(r"&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|([A-Za-z][A-Za-z0-9]{1,31}));")  # at most 33 characters
+# Possessive; the characters of the first part and the second stop at a < or >, which is where the
+# next attempt starts, so the reading over all the < of a text costs its length.
 AUTOLINK = re.compile(r"<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*+>"
                       r"|<[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]++@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,253})>")
+# A name cannot contain what the lookahead wants, so a failure gives the name back once; the name
+# stops at the next <.
 TAG_START = re.compile(r"</?[A-Za-z][A-Za-z0-9-]*(?=[\s/>]|$)")
-OTHER_MARKUP = re.compile(r"<\?|<![A-Za-z]|<!\[CDATA\[")
+OTHER_MARKUP = re.compile(r"<\?|<![A-Za-z]|<!\[CDATA\[")  # literals
+# Possessive throughout, and matched only as far as MAX_TAG characters on, so no tag costs more
+# than MAX_TAG steps, a constant for each <.
 _ATTRIBUTE = r"(?:\s++[A-Za-z_:][A-Za-z0-9_.:-]*+(?:\s*+=\s*+(?:[^\s\"'=<>`]++|'[^']*+'|\"[^\"]*+\"))?+)"
 WHOLE_TAG = re.compile(r"<[A-Za-z][A-Za-z0-9-]*+" + _ATTRIBUTE + r"*+\s*+/?>|</[A-Za-z][A-Za-z0-9-]*+\s*+>")
-SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
-UNSAFE_IN_ADDRESS = re.compile(r"[\x00-\x1f\x7f\\]")
-SPLIT_QUERY = re.compile(r"[?#]")
+SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")  # a failure gives the run back once; matched once per address
+UNSAFE_IN_ADDRESS = re.compile(r"[\x00-\x1f\x7f\\]")  # one class
+SPLIT_QUERY = re.compile(r"[?#]")  # one class
 
 DOCUMENT = """<!doctype html>
 <html lang="en">
@@ -171,7 +201,9 @@ def address(raw, image=False, page="index.md"):
     """The attribute value an address becomes, or None if it is not allowed.
 
     raw has had its backslash escapes resolved. page is the markdown file's
-    path under www/, which relative addresses are read from."""
+    path under www/, which relative addresses are read from. A relative
+    address is the path the board will be asked for: its path part may not hold
+    a %, because the board decodes nothing."""
     if UNSAFE_IN_ADDRESS.search(raw) or CHARACTER_REFERENCE.search(raw):
         return None  # a character reference is not decoded, so the address would not be what was meant
     url = raw.replace(" ", "%20")
@@ -193,14 +225,17 @@ def address(raw, image=False, page="index.md"):
     path = SPLIT_QUERY.split(url, 1)[0]
     if ":" in path.split("/", 1)[0]:
         return None  # a browser could read what comes before the colon as a scheme
+    if "%" in SPLIT_QUERY.split(raw, 1)[0]:
+        # The board serves the exact path it was asked for and decodes none of it, so a path written
+        # with %61 for a is a different file than the one named, and a 404. Write the characters.
+        return None
     height = page.count("/") + 1  # the pin's own folder, then the page's folders
     for segment in path.split("/"):
-        dots = segment.lower().replace("%2e", ".")
-        if dots == "..":
+        if segment == "..":
             height -= 1
             if height < 1:
                 return None
-        elif dots != ".":
+        elif segment != ".":
             height += 1
     return url
 
@@ -215,13 +250,12 @@ def _in_pin(url, page):
         return None
     parts = page.split("/")[:-1]
     for segment in path.split("/"):
-        dots = segment.lower().replace("%2e", ".")
-        if dots == "..":
+        if segment == "..":
             if not parts:
                 return None
             parts.pop()
-        elif dots != ".":
-            parts.append(urllib.parse.unquote(segment))
+        elif segment != ".":
+            parts.append(segment)
     return "/".join(parts)
 
 
@@ -429,6 +463,10 @@ class _Parser:
                     self.references.add(" ".join(reference.group(1).split()).lower())
                     self.report(number, "reference", "a reference-style link is not supported and shows as "
                                 "text; write [text](address)")
+            siblings = paragraph.parent.children
+            if DEFINITION.match(rest) and len(siblings) > 1 and siblings[-2].kind == "paragraph":
+                # a term, a blank line, then the definition
+                self.report(number, "definition list", "a definition list is not supported and shows as text")
             paragraph.lines.append((rest, number))
 
     def _paragraph_line(self, paragraph, lazy):

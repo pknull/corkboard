@@ -8,6 +8,7 @@ public server must survive; BOUNDS the ones that test time and size.
 import re
 import time
 import unittest
+from html.parser import HTMLParser
 
 from corkboard import markdown
 from corkboard.markdown import Unrenderable, address, document, render
@@ -176,6 +177,19 @@ FINDINGS = [
     ("an attribute list", "## H {#id}\n\nPara\n{: .cls}",
      "<h2>H {#id}</h2>\n<p>Para\n{: .cls}</p>\n", [(1, "attribute list"), (4, "attribute list")]),
     ("a definition list", "Term\n: Definition", "<p>Term\n: Definition</p>\n", [(2, "definition list")]),
+    ("a definition list with a blank line before the definition", "Term\n\n: Meaning",
+     "<p>Term</p>\n<p>: Meaning</p>\n", [(3, "definition list")]),
+    ("an attribute list longer than any limit", "word{: ." + "x" * 201 + "}",
+     "<p>word{: ." + "x" * 201 + "}</p>\n", [(1, "attribute list")]),
+    ("a long attribute list in the second form", "word{#a" + "x" * 500 + "}",
+     "<p>word{#a" + "x" * 500 + "}</p>\n", [(1, "attribute list")]),
+    ("frontmatter whose first key is quoted", '---\n"title": Draft\n...\n\nBody',
+     '<hr>\n<p>"title": Draft\n...</p>\n<p>Body</p>\n', [(1, "app.json")]),
+    ("frontmatter whose key is single-quoted", "---\n'title': Draft\n---\n\nBody",
+     "<hr>\n<p>'title': Draft</p>\n<hr>\n<p>Body</p>\n", [(1, "app.json")]),
+    ("a percent-encoded image path", "![a](%61.png)", "<p>![a](%61.png)</p>\n", [(1, "address")]),
+    ("an encoded slash in an image path", "![a](img%2fa.png)", "<p>![a](img%2fa.png)</p>\n", [(1, "address")]),
+    ("a percent-encoded link path", "[a](%61.html)", "<p>[a](%61.html)</p>\n", [(1, "address")]),
     ("an autolink", "<https://example.org>", "<p>&lt;https://example.org&gt;</p>\n", [(1, "autolink")]),
     ("an indented code block", "a\n\n    code", "<p>a</p>\n<p>code</p>\n", [(3, "indented code")]),
     ("character references are not decoded", "&copy; &#169; AT&T",
@@ -225,6 +239,10 @@ HOSTILE = [
     "[x](a:b)",
     "[x](java&#115;cript:alert(1))",
     "![x](mailto:a@example.org)",
+    "![a](%61.png)",
+    "![a](img%2fa.png)",
+    "[a](a/%2Fb.html)",
+    "[a](a%20b.html)",
 ]
 
 # address, is it for an image, the page it is on, the attribute it becomes (None: refused)
@@ -243,6 +261,9 @@ ADDRESSES = [
     ("../index.html", False, "notes/a.md", "../index.html"),
     ("./a/../b.html", False, "index.md", "./a/../b.html"),
     ("a b.html", False, "index.md", "a%20b.html"),
+    ("a.html?q=%41#x%20y", False, "index.md", "a.html?q=%41#x%20y"),
+    ("/other-pin/a%20b", False, "index.md", "/other-pin/a%20b"),
+    ("https://example.org/a%20b", False, "index.md", "https://example.org/a%20b"),
     ('a"onmouseover="x', False, "index.md", 'a"onmouseover="x'),
     ("../index.html", False, "index.md", None),
     ("../../x", False, "notes/a.md", None),
@@ -257,7 +278,85 @@ ADDRESSES = [
     ("http:///x", False, "index.md", None),
     ("https:x", False, "index.md", None),
     ("blob:https://example.org/x", False, "index.md", None),
+    # The server routes the exact path and decodes nothing, so a percent-encoded path would be a 404.
+    ("%61.png", True, "index.md", None),
+    ("img%2fa.png", True, "index.md", None),
+    ("img/%2Fa.png", True, "index.md", None),
+    ("%61.html", False, "index.md", None),
+    ("a%20b.png", True, "index.md", None),
+    ("%", False, "index.md", None),
 ]
+
+
+ALLOWED_ELEMENTS = {"p": set(), "h1": set(), "h2": set(), "h3": set(), "h4": set(), "h5": set(), "h6": set(),
+                    "em": set(), "strong": set(), "code": set(), "pre": set(), "blockquote": set(), "hr": set(),
+                    "br": set(), "ul": set(), "ol": {"start"}, "li": set(), "a": {"href", "title"},
+                    "img": {"src", "alt", "title"}, "abbr": {"title"}}
+
+# Raw markup written in a page, which must come out as text.
+RAW_HTML = ["<img src=x onerror=alert(1)>", "<img src=x onerror=alert(1)", "<script>alert(1)</script>",
+            "a < b > c", "<<a>>", "<a href=x onclick=y>z</a>", "<!-- c --><b>", "<?x?> <!X> <![CDATA[y]]>",
+            "<iframe src=x></iframe>", "<style>*{}</style>", "<svg/onload=alert(1)>"]
+
+
+class _Outside(HTMLParser):
+    """What a rendered body holds that is not an allowed element, an allowed
+    attribute of it, or text and tags free of stray angle brackets. The
+    standard library's parser reads the body as a browser's would."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=False)
+        self.problems = []
+        self.markup = 0  # how many < the parser read as the start of markup
+
+    def handle_starttag(self, tag, attrs):
+        self.markup += 1
+        if tag not in ALLOWED_ELEMENTS:
+            self.problems.append(f"element <{tag}>")
+            return
+        for name, value in attrs:
+            if name not in ALLOWED_ELEMENTS[tag]:
+                self.problems.append(f"attribute {name} on <{tag}>")
+            if value is None:
+                self.problems.append(f"attribute {name} without a value on <{tag}>")
+        written = self.get_starttag_text()  # the attribute values as written: a bracket in one is escaped
+        if written.count("<") != 1 or written.count(">") != 1:
+            self.problems.append(f"an angle bracket inside the tag {written!r}")
+
+    def handle_endtag(self, tag):
+        self.markup += 1
+        if tag not in ALLOWED_ELEMENTS:
+            self.problems.append(f"end tag </{tag}>")
+
+    def handle_data(self, data):
+        if "<" in data or ">" in data:
+            self.problems.append(f"an unescaped angle bracket in text {data!r}")
+
+    def handle_comment(self, data):
+        self.markup += 1
+        self.problems.append("a comment")
+
+    def handle_decl(self, decl):
+        self.markup += 1
+        self.problems.append("a declaration")
+
+    def handle_pi(self, data):
+        self.markup += 1
+        self.problems.append("a processing instruction")
+
+    def unknown_decl(self, data):
+        self.markup += 1
+        self.problems.append("a marked section")
+
+
+def outside_the_allowed(body):
+    parser = _Outside()
+    parser.feed(body)
+    parser.close()
+    if not parser.problems and body.count("<") != parser.markup:
+        # The parser drops a tag cut off by the end of the text without a word.
+        parser.problems.append("a < that is not the start of a tag the parser read")
+    return parser.problems
 
 
 def emphasis_depth(body):
@@ -317,16 +416,22 @@ class SafetyTests(unittest.TestCase):
                 self.assertNotIn("onerror=", re.sub(r'"[^"]*"', '""', body))
 
     def test_only_chosen_elements_and_attributes(self):
-        sources = [row[1] for row in CASES + FINDINGS] + HOSTILE
-        body = "".join(render(source.encode("utf-8")).html for source in sources)
-        allowed = {"p": set(), "h1": set(), "h2": set(), "h3": set(), "h4": set(), "h5": set(), "h6": set(),
-                   "em": set(), "strong": set(), "code": set(), "pre": set(), "blockquote": set(), "hr": set(),
-                   "br": set(), "ul": set(), "ol": {"start"}, "li": set(), "a": {"href", "title"},
-                   "img": {"src", "alt", "title"}, "abbr": {"title"}}
-        for name, attributes in re.findall(r"<([a-z0-9]+)((?: [a-z]+=\"[^\"]*\")*)>", body):
-            self.assertIn(name, allowed)
-            self.assertLessEqual(set(re.findall(r' ([a-z]+)="', attributes)), allowed[name], name)
-        self.assertNotRegex(body, r"<[a-z0-9]+[^a-z0-9 >/]")
+        sources = [row[1] for row in CASES + FINDINGS] + HOSTILE + RAW_HTML
+        problems = []
+        for source in sources:
+            for problem in outside_the_allowed(render(source.encode("utf-8")).html):
+                problems.append(f"{source!r}: {problem}")
+        self.assertEqual(problems, [])
+
+    def test_the_check_on_the_output_catches_what_a_pattern_skips(self):
+        # Each of these is a body a renderer that passed raw markup through could produce.
+        for body in ["<p><img src=x onerror=alert(1)></p>", "<p><script>alert(1)</script></p>",
+                     '<p><a href="x" onclick="y">a</a></p>', "<p>a < b</p>", "<p>a > b</p>", "<p><img src=x onerror=",
+                     "<p><!-- c --></p>", "<p><?x?></p>", '<p><a href="a>b">a</a></p>', "<iframe src=x></iframe>"]:
+            with self.subTest(body):
+                self.assertTrue(outside_the_allowed(body), body)
+        for body in ["<p>a &lt; b &amp; c &gt; d</p>\n", '<p><a href="x" title="t">a</a><br>\n<img src="i" alt="a"></p>']:
+            self.assertEqual(outside_the_allowed(body), [], body)
 
     def test_the_page_says_nothing_it_was_not_given(self):
         page = document("A <title> & more", "2026-08-09", "<p>body</p>\n")
@@ -446,6 +551,50 @@ class BoundsTests(unittest.TestCase):
         self.assertIn('<abbr title="t">A0</abbr>', got.html)
         self.assertNotIn(">A104</abbr>", got.html)
         self.assertTrue(any("abbreviations" in message for _, message in got.findings))
+
+
+WORST_CASE_SECONDS = 1.0  # a generous bound: the cases below take a small fraction of it where this was written
+
+
+class WorstCaseTests(unittest.TestCase):
+    """Pages as large as the board takes, built to be slow for the patterns the
+    renderer reads them with. None may take more than WORST_CASE_SECONDS. The
+    first is the reviewer's input, which took about six seconds while it held
+    the board's rendering lock."""
+
+    LIMIT = markdown.MAX_SOURCE_BYTES
+
+    def cases(self):
+        limit = self.LIMIT
+        return {
+            "the reviewer's fence input": bytes([96]) * 199_998 + b"x\x60",
+            "a backtick run to the limit, then x and a backtick": b"`" * (limit - 2) + b"x`",
+            "a rule-like line that fails at its end": (b"*  " * (limit // 3))[:limit - 1] + b"x",
+            "unclosed tags with quoted attributes": b'<a b="' * (limit // 6),
+            "a tilde run to the limit": b"~" * (limit - 2) + b"x~",
+        }
+
+    def test_each_case_is_as_large_as_it_says(self):
+        for name, source in self.cases().items():
+            with self.subTest(name):
+                self.assertLessEqual(len(source), self.LIMIT)
+        self.assertEqual(len(self.cases()["the reviewer's fence input"]), 200_000)
+        for name, source in self.cases().items():
+            if name != "the reviewer's fence input":
+                self.assertGreater(len(source), self.LIMIT - 8, name)
+
+    def test_none_takes_longer_than_the_bound(self):
+        for name, source in self.cases().items():
+            with self.subTest(name):
+                started = time.perf_counter()
+                render(source)
+                elapsed = time.perf_counter() - started
+                self.assertLess(elapsed, WORST_CASE_SECONDS, f"{name}: {elapsed:.2f}s")
+
+    def test_the_reviewers_input_is_a_paragraph_with_no_findings(self):
+        got = render(self.cases()["the reviewer's fence input"])
+        self.assertEqual(got.findings, [])
+        self.assertTrue(got.html.startswith("<p>"))
 
 
 class ReportTests(unittest.TestCase):

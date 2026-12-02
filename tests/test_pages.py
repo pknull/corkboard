@@ -11,6 +11,7 @@ from unittest import mock
 from corkboard import apps, markdown, signin
 from corkboard.__main__ import main
 from corkboard.accounts import Accounts
+from corkboard.check import check_pages
 from corkboard.server import CSP, HTML
 from tests.support import TempDirCase, write_app
 from tests.test_server import ServerCase
@@ -97,6 +98,35 @@ class LoadTests(TempDirCase):
         self.assertIn("larger than", reasons["big.md"])
         self.assertTrue(any("not rendered, www/latin.md" in line for line in logged))
 
+    def test_the_whole_page_is_within_the_limit_not_only_its_body(self):
+        # The reviewer's input: a body of 2,097,095 bytes that is 2,097,449 with the board's frame around it.
+        source = "X " * 9362 + "\n\n*[X]: " + "t" * 200
+        write_app(self.apps, "post", {"title": "T"}, {"index.html": "x", "big.md": source})
+        self.assertEqual(len(markdown.render(source.encode()).html.encode()), 2_097_095)
+        app, logged = load(self.apps, "post")
+        self.assertIsNone(app.error)
+        self.assertEqual(app.pages, {})
+        reasons = dict(app.unrendered)
+        self.assertIn("2 MiB", reasons["big.md"])
+        self.assertTrue(any("not rendered, www/big.md" in line for line in logged))
+        self.assertTrue(any("big.md" in problem and "2 MiB" in problem for problem in check_pages(app)))
+
+    def test_a_page_whose_whole_document_fits_is_served(self):
+        source = "X " * 9360 + "\n\n*[X]: " + "t" * 200
+        write_app(self.apps, "post", {"title": "T"}, {"index.html": "x", "big.md": source})
+        app, _ = load(self.apps, "post")
+        self.assertEqual(app.unrendered, [])
+        self.assertLessEqual(len(app.pages["big.html"].body), markdown.MAX_OUTPUT_BYTES)
+        self.assertGreater(len(app.pages["big.html"].body), markdown.MAX_OUTPUT_BYTES - 1024)
+
+    def test_a_percent_encoded_image_address_is_a_problem_for_check(self):
+        write_app(self.apps, "post", POST, {"index.md": "![a](%61.png)\n\n![b](img%2fb.png)", "a.png": b"P",
+                                            "img/b.png": b"P"})
+        app, _ = load(self.apps, "post")
+        problems = check_pages(app)
+        self.assertEqual(len([p for p in problems if "an image address that is not allowed" in p]), 2, problems)
+        self.assertNotIn("<img", app.pages["index.html"].body.decode())
+
     def test_a_pins_markdown_is_capped_in_total(self):
         size = markdown.MAX_SOURCE_BYTES - 10
         files = {"index.md": "x"}
@@ -161,6 +191,12 @@ class ServingTests(ServerCase):
     def test_a_page_in_a_folder_and_its_files(self):
         self.assertIn(b"<p>More <em>notes</em>.</p>", self.get("/post/notes/more.html")[2])
         self.assertEqual(self.get("/post/img/a.png")[2], b"PNGDATA")
+
+    def test_the_server_decodes_no_path_so_an_encoded_one_is_not_served(self):
+        # Why check refuses a percent-encoded address in a page: the file would be a 404.
+        self.assertEqual(self.get("/post/img/a.png")[0], 200)
+        for path in ("/post/img/%61.png", "/post/img%2fa.png", "/post/%69mg/a.png"):
+            self.assertEqual(self.get(path)[0], 404, path)
 
     def test_the_markdown_itself_is_not_served(self):
         for path in ("/post/index.md", "/post/notes/more.md", "/post/notes/more"):
@@ -297,11 +333,17 @@ class CheckTests(TempDirCase):
         self.assertNotIn("b.png", err)
 
     def test_an_image_path_is_quoted_when_it_could_hold_a_terminal_escape(self):
+        # A percent-encoded escape is refused as an address and never decoded; a text-direction override
+        # is a legal address, a file the pin does not serve, and is named with its escape written out.
         folder = write_app(self.apps, "post", POST, {"index.md": "![a](%1b%5B31mred.png)"})
         code, _, err = self.run_check(folder)
         self.assertEqual(code, 1)
-        self.assertIn("  line 1: '\\x1b[31mred.png'\n", err)
         self.assertNotIn("\x1b", err)
+        folder = write_app(self.apps, "other", POST, {"index.md": "![a](\u202ered.png)"})
+        code, _, err = self.run_check(folder)
+        self.assertEqual(code, 1)
+        self.assertIn("  line 1: '\\u202ered.png'\n", err)
+        self.assertNotIn("\u202e", err)
 
     def test_a_page_and_its_twin_are_refused(self):
         code, _, err = self.run_check(write_app(self.apps, "post", POST, {"index.md": "x", "index.html": "y"}))
