@@ -128,10 +128,12 @@ all. A malformed frontmatter block stops the pin loading, checked or not.
 
 A page renders when the board loads its pin, once per change, not per request,
 behind the pin's own gate. A page is at most 256 KiB as written and 2 MiB as
-served, whole, a pin's pages together 1 MiB and 4 MiB. The renderer limits the
-work it does on a page, and its tests time pages built to be slow against a
-fixed bound; it makes no promise about time. A sandboxed pin's markdown is not
-rendered. The full list, and what each refusal looks like, is in
+rendered, whole, a pin's pages together 1 MiB and 4 MiB. The [link
+back](#the-link-back) is added to each reply on top of that and is at most
+10,033 bytes, so a page as served is at most 2,107,185 bytes. The renderer
+limits the work it does on a page, and its tests time pages built to be slow
+against a fixed bound; it makes no promise about time. A sandboxed pin's
+markdown is not rendered. The full list, and what each refusal looks like, is in
 [Writing a pin](docs/writing-a-pin.md#markdown-pages).
 
 ## The link back

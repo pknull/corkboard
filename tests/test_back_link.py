@@ -515,6 +515,22 @@ class CacheTests(BackCase):
         self.assertNotIn(b"example.org", kept)
 
 
+class SizeTests(BackCase):
+    def test_the_longest_link_keeps_a_response_within_the_stated_total(self):
+        # README: 2 MiB as rendered, and a link of at most 10,033 bytes on top, 2,107,185 as served.
+        source = "X " * 9360 + "\n\n*[X]: " + "t" * 200  # the reviewer's page, just inside 2 MiB
+        write_app(self.apps, "big", {"title": "T"}, {"index.html": "x", "big.md": source})
+        longest = "http://a/" + "&" * 1991  # 2,000 characters, the most that take five bytes each
+        self.assertEqual(len(longest), 2000)
+        status, _, body = self.fetch("/big/big.html", longest)
+        self.assertEqual(status, 200)
+        kept = self.host.registry.get("big").pages["big.html"].body
+        self.assertLessEqual(len(kept), markdown.MAX_OUTPUT_BYTES)
+        self.assertEqual(len(body) - len(kept), 10_033)
+        self.assertGreater(len(body), markdown.MAX_OUTPUT_BYTES)
+        self.assertLessEqual(len(body), 2_107_185)
+
+
 class NothingNewTests(BackCase):
     def setUp(self):
         super().setUp()
