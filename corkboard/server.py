@@ -66,10 +66,6 @@ PEOPLE_CHANGES = {"give": "gave reading to", "remove": "took reading and writing
 LENGTH = re.compile(r"[0-9]{1,9}\Z")
 # One origin holds neither a comma nor white space: either makes an Origin value a list.
 ORIGIN_LIST = re.compile(r"[,\s]")
-# The header parser reads the headers as a whole message, so for any multipart type
-# it faults the body it was not given. These faults say nothing about the header lines.
-NO_BODY_DEFECTS = (email.errors.NoBoundaryInMultipartDefect, email.errors.StartBoundaryNotFoundDefect,
-                   email.errors.CloseBoundaryNotFoundDefect, email.errors.MultipartInvariantViolationDefect)
 MAX_EXCHANGES = 8
 MAX_JSON_BYTES = 8192
 JSON = "application/json"
@@ -585,12 +581,16 @@ class Handler(BaseHTTPRequestHandler):
     def _several_origins(self):
         """Whether this request names more than one Origin, or may: two Origin
         lines, whatever they say; one line holding a list; or a header block
-        the parser did not take as written, where a second line may be hidden.
-        A browser sends none of these, and nothing is changed for one."""
+        where a second line may be hidden. That is one with a line the parser
+        cannot read as a header, after which it reads none, or with a CR on its
+        own, which it takes for the end of a line. The parser's other faults
+        are not about a line it lost. A browser sends none of these, and
+        nothing is changed for one."""
         sent = self.headers.get_all("Origin") or []
+        cut_short = any(isinstance(fault, email.errors.MissingHeaderBodySeparatorDefect)
+                        for fault in self.headers.defects)
         return (len(sent) > 1 or any(ORIGIN_LIST.search(value.strip(" \t")) for value in sent)
-                or any(not isinstance(fault, NO_BODY_DEFECTS) for fault in self.headers.defects)
-                or self._bare_cr)
+                or cut_short or self._bare_cr)
 
     def _from_this_site(self):
         """Whether a change was sent by a page of this host. Browsers always

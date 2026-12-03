@@ -133,6 +133,14 @@ class OneOriginTests(OriginCase):
         for kind in ("multipart/form-data; boundary=x", "multipart/form-data"):
             self.assert_made({"logout": (self.logout, 200)}, [f"Content-Type: {kind}", "Origin: " + self.own])
 
+    def test_what_the_parser_faults_for_mail_s_sake_does_not_refuse_a_change(self):
+        # It also reads the headers as a mail message's. HTTP allows blanks after
+        # a value, and gives Content-Transfer-Encoding no meaning.
+        kind = "Content-Type: multipart/form-data; boundary=x"
+        for encoding in ("binary ", "8bit\t", "7bit  ", "base64"):
+            self.assert_made({"logout": (self.logout, 200), "remove": (self.remove, 200)},
+                             [kind, "Content-Transfer-Encoding: " + encoding, "Origin: " + self.own])
+
     def test_a_public_url_is_the_origin_that_counts(self):
         self.host.public_url = PUBLIC
         self.assert_made(self.every_change(), ["Origin: " + PUBLIC])
@@ -181,11 +189,31 @@ class SeveralOriginTests(OriginCase):
         for value in self.lists(PUBLIC):
             self.assert_refused(self.every_change(), ["Origin: " + value])
 
-    def test_a_header_block_that_may_hide_a_second_origin_is_refused(self):
-        # The parser stops, without the second Origin, at a line it cannot read
-        # or at a stray CR that it takes for the end of the headers.
-        for odd in (["this line has no colon"], ["Origin : " + OTHER], ["X-Odd: a\r"]):
-            self.assert_refused(self.every_change(), ["Origin: " + self.own, *odd, "Origin: " + OTHER])
+    def test_a_line_the_parser_cannot_read_is_refused_with_what_it_may_hide(self):
+        # The parser reads no header after a line with no colon, or with a
+        # blank, a control character or a byte beyond ASCII before its colon.
+        for odd in ("this line has no colon", "--x", "Origin : " + OTHER, "Origin\t: " + OTHER,
+                    "X\x0bOdd: a", "X-Odd\xe9: a"):
+            self.assert_refused(self.every_change(), ["Origin: " + self.own, odd, "Origin: " + OTHER])
+
+    def test_such_a_line_is_refused_when_nothing_follows_it_too(self):
+        self.assert_refused(self.every_change(), ["Origin: " + self.own, "Origin : " + OTHER])
+
+    def test_a_stray_cr_is_refused_with_what_it_may_hide(self):
+        # The parser takes a CR on its own for the end of a line. Before a
+        # line's own ending, or at its start, that reads as the end of the headers.
+        for odd in ("X-Odd: a\r", "\rX-Odd: a", "X-Odd: a\rb"):
+            self.assert_refused(self.every_change(), ["Origin: " + self.own, odd, "Origin: " + OTHER])
+
+    def test_a_stray_cr_is_refused_where_it_makes_an_origin_of_a_value_s_tail(self):
+        self.assert_refused(self.every_change(), ["X-Odd: a\rOrigin: " + self.own])
+
+    def test_a_line_the_parser_only_skips_hides_nothing(self):
+        # A line with no name before its colon, or one beginning "From ", is left
+        # out alone: a second Origin after it is counted, and one is judged as ever.
+        for odd in (": nameless", "From someone"):
+            self.assert_refused(self.every_change(), ["Origin: " + self.own, odd, "Origin: " + OTHER])
+            self.assert_made(self.judged_by_origin(), [odd, "Origin: " + self.own])
 
     def test_a_multipart_type_does_not_cover_for_a_hidden_origin(self):
         kind = "Content-Type: multipart/form-data; boundary=x"
