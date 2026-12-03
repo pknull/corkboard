@@ -22,11 +22,13 @@ A client that reads a large reply slowly can still occupy a connection until
 the write timeout. Limiting that per visitor is the proxy's job.
 """
 
+import hashlib
 import html
 import json
 import os
 import re
 import socket
+import stat
 import sys
 import threading
 import time
@@ -69,6 +71,7 @@ MAX_LINGER_BYTES = 64 * 1024
 LINGER_SECONDS = 1.0
 # The theme's fonts. A name carries a digest of its file, so the address may be
 # kept for good: a changed file has a new name, which assets/fonts.css names.
+# They are read once, as the host starts, and answered from memory (load_fonts).
 FONTS = ("fonts/ibm-plex-sans.e2291e842cf5.woff2", "fonts/jetbrains-mono.83c005d49d8a.woff2",
          "fonts/source-serif-4-italic.09147e39b7b7.woff2", "fonts/source-serif-4.f2ea9c12d2fe.woff2")
 # What the host serves under /_host/ from its own folder. theme.css is the
@@ -157,6 +160,47 @@ def printable(text, limit=400):
     return "".join(ch if 32 <= ord(ch) < 127 else "?" for ch in str(text)[:limit])
 
 
+def _read_font(name):
+    """The bytes of the shipped font `name`. Its folder must be a real directory
+    and the file a regular file, neither a symbolic link, and its contents must
+    have the digest the name carries; OSError or ValueError says what is not so."""
+    folder, filename = os.path.split(os.path.join(ASSET_DIR, name))
+    try:
+        held = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as problem:
+        raise ValueError(f"its folder is a link, not a directory or unreadable ({problem.strerror})") from None
+    try:
+        # Opened inside the folder just checked; O_NONBLOCK so a pipe cannot hold up the start.
+        descriptor = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=held)
+    except OSError as problem:
+        raise ValueError(f"it is a link, missing or unreadable ({problem.strerror})") from None
+    finally:
+        os.close(held)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise ValueError("it is not a regular file")
+        with open(descriptor, "rb", closefd=False) as handle:
+            data = handle.read()
+    finally:
+        os.close(descriptor)
+    if hashlib.sha256(data).hexdigest()[:12] != filename.split(".")[-2]:
+        raise ValueError("its contents do not match the digest in its name")
+    return data
+
+
+def load_fonts(log):
+    """The shipped fonts that are as they should be, as {asset name: bytes}. Any
+    other is left out, so it is not found, and the log says why."""
+    fonts = {}
+    for name in FONTS:
+        try:
+            fonts[name] = _read_font(name)
+        except (OSError, ValueError) as problem:
+            why = problem.strerror if isinstance(problem, OSError) else problem
+            log(f"font not served: {name}: {why}")
+    return fonts
+
+
 class Host:
     """Everything the handler needs that outlives one request."""
 
@@ -165,6 +209,7 @@ class Host:
                  max_connections=48, config=None):
         sink = log or (lambda line: print(line, file=sys.stderr, flush=True))
         self.log = lambda line: sink(printable(line))
+        self.fonts = load_fonts(self.log)
         self.registry = Registry(apps_dir, check_interval=check_interval, log=self.log)
         self.key = gate.load_key(data_dir)
         self.attempts = gate.Attempts()
@@ -753,13 +798,19 @@ class Handler(BaseHTTPRequestHandler):
             raise Reply(405, "Method not allowed.\n", headers=[("Allow", ", ".join(allowed))])
 
     def _host_route(self, method, rest):
+        if rest in FONTS:
+            data = self.host.fonts.get(rest)
+            if data is None:
+                return
+            self._only(method, "GET", "HEAD")
+            raise Reply(200, data, ASSETS[rest], cache="forever")
         if rest in ASSETS:
             self._only(method, "GET", "HEAD")
             parts = []
             for name in (*IN_FRONT.get(rest, ()), rest):
                 with open(os.path.join(ASSET_DIR, name), "rb") as handle:
                     parts.append(handle.read())
-            raise Reply(200, b"".join(parts), ASSETS[rest], cache="forever" if rest in FONTS else "public")
+            raise Reply(200, b"".join(parts), ASSETS[rest], cache="public")
         if rest == "pins.json":
             # The index page as data. It asks for no cookie, and it says what the index says to every
             # visitor. It is read by pages on this site and, only from the origins host.json names in

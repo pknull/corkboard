@@ -1,10 +1,15 @@
 """The board's own fonts: shipped with it, served under /_host/fonts/, and named
 by the theme it serves. A copy of theme.css names the families and loads nothing."""
 
+import builtins
 import hashlib
+import io
 import os
 import re
+import shutil
+import tempfile
 import unittest
+from unittest import mock
 
 from corkboard import server
 from corkboard.check import check
@@ -123,6 +128,112 @@ class ServedThemeFontTests(ServerCase):
     def test_the_content_policy_is_unchanged(self):
         self.assertEqual(server.CSP, "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; "
                                      "base-uri 'none'; form-action 'self'")
+
+
+class FontReadTests(ServerCase):
+    def test_repeated_get_and_head_open_no_file(self):
+        shipped = {name: read("fonts", name) for name in font_files()}
+        self.assertEqual(len(shipped), 4)
+        opened = []
+
+        def counted(real):
+            def opener(path, *args, **kwargs):
+                opened.append(path)
+                return real(path, *args, **kwargs)
+            return opener
+
+        with mock.patch.object(builtins, "open", counted(builtins.open)), \
+                mock.patch.object(io, "open", counted(io.open)), \
+                mock.patch.object(os, "open", counted(os.open)):
+            replies = [(method, name, self.request(method, "/_host/fonts/" + name))
+                       for _ in range(3) for name in shipped for method in ("GET", "HEAD")]
+            for_fonts = list(opened)
+            self.get("/_host/host.css")  # read for each request, so the count is seen to count
+            for_the_sheet = opened[len(for_fonts):]
+        self.assertEqual(for_fonts, [])
+        self.assertNotEqual(for_the_sheet, [])
+        for method, name, (status, headers, body) in replies:
+            self.assertEqual((status, body), (200, shipped[name] if method == "GET" else b""), (method, name))
+            self.assertEqual(headers["content-length"], str(len(shipped[name])), (method, name))
+        self.assertEqual([line for line in self.logged if line.startswith("font not served")], [])
+
+
+class SpoiltFontTests(ServerCase):
+    """A board started on a copy of the assets in which something is wrong with a
+    font. A test spoils the copy and then calls start()."""
+
+    def setUp(self):
+        spare = tempfile.TemporaryDirectory()
+        self.addCleanup(spare.cleanup)
+        self.spare = spare.name
+        self.assets = os.path.join(self.spare, "assets")
+        shutil.copytree(ASSETS, self.assets)
+        self.fonts = os.path.join(self.assets, "fonts")
+
+    def start(self):
+        patch = mock.patch.object(server, "ASSET_DIR", self.assets)
+        patch.start()
+        self.addCleanup(patch.stop)
+        super().setUp()
+
+    def link_in_place_of(self, name, contents):
+        outside = os.path.join(self.spare, "outside")
+        with open(outside, "wb") as handle:
+            handle.write(contents)
+        os.replace(os.path.join(self.fonts, name), os.path.join(self.spare, "set-aside"))
+        os.symlink(outside, os.path.join(self.fonts, name))
+
+    def assert_withheld(self, *withheld):
+        """Those fonts are not found, the others are served whole, and the log
+        says once for each withheld one that it is."""
+        for name in font_files():
+            for method in ("GET", "HEAD"):
+                status, headers, body = self.request(method, "/_host/fonts/" + name)
+                if name in withheld:
+                    self.assertEqual((status, headers["cache-control"]), (404, "no-store"), (method, name))
+                    self.assertNotIn(b"wOF2", body, (method, name))
+                else:
+                    whole = read("fonts", name) if method == "GET" else b""
+                    self.assertEqual((status, body), (200, whole), (method, name))
+        lines = [line for line in self.logged if line.startswith("font not served: ")]
+        self.assertEqual(len(lines), len(withheld), lines)
+        for name, line in zip(sorted(withheld), sorted(lines)):
+            self.assertRegex(line, rf"\Afont not served: fonts/{re.escape(name)}: \S")
+
+    def test_a_font_replaced_by_a_link_to_another_file_is_not_served(self):
+        name = font_files()[0]
+        self.link_in_place_of(name, b"wOF2 a file from outside the font folder")
+        self.start()
+        self.assert_withheld(name)
+
+    def test_a_link_is_refused_even_to_the_very_same_bytes(self):
+        name = font_files()[1]
+        self.link_in_place_of(name, read("fonts", name))
+        self.start()
+        self.assert_withheld(name)
+
+    def test_no_font_is_served_from_a_linked_font_folder(self):
+        elsewhere = os.path.join(self.spare, "elsewhere")
+        os.rename(self.fonts, elsewhere)
+        os.symlink(elsewhere, self.fonts)
+        self.start()
+        self.assert_withheld(*font_files())
+
+    def test_a_font_whose_bytes_do_not_match_its_name_is_not_served(self):
+        name = font_files()[2]
+        with open(os.path.join(self.fonts, name), "ab") as handle:
+            handle.write(b"\0")
+        self.start()
+        self.assert_withheld(name)
+
+    def test_what_is_not_a_plain_file_is_not_served_and_holds_nothing_up(self):
+        pipe, folder, gone = font_files()[:3]
+        for name in (pipe, folder, gone):
+            os.replace(os.path.join(self.fonts, name), os.path.join(self.spare, name))
+        os.mkfifo(os.path.join(self.fonts, pipe))
+        os.mkdir(os.path.join(self.fonts, folder))
+        self.start()
+        self.assert_withheld(pipe, folder, gone)
 
 
 class CheckFontTests(TempDirCase):
