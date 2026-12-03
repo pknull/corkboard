@@ -197,6 +197,13 @@ minutes.
 Wrong codes are counted per visitor and pin (an IPv6 visitor by /64), with a
 second ceiling of 100 per pin across all visitors.
 
+A change is accepted from the host's `public_url`, which any `host.json` must
+give. A host run without one takes a change only from an `Origin` that is the
+request's `Host` under one scheme: `https` with `--behind-proxy` and without
+`--insecure-cookies`, and `http` otherwise. It reads no `X-Forwarded-Proto` or
+`Forwarded`, so a host reached over HTTPS but run any other way needs
+`public_url`.
+
 ## Limits against slow clients
 
 The host holds at most 48 connections and drops new ones beyond that. A request

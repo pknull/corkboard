@@ -585,6 +585,14 @@ class Handler(BaseHTTPRequestHandler):
         return (len(sent) > 1 or any(ORIGIN_LIST.search(value.strip(" \t")) for value in sent)
                 or bool(self.headers.defects) or self._bare_cr)
 
+    def _arrived_by(self):
+        """The scheme a visitor's request is taken to have come by, which a
+        change must name on a host with no public_url. The host itself speaks
+        plain HTTP and reads no header in which a proxy might name a scheme.
+        Behind a proxy, Secure cookies mean the host is set up to be reached
+        over HTTPS."""
+        return "https" if self.host.behind_proxy and self.host.secure_cookies else "http"
+
     def _from_this_site(self):
         """Whether a change was sent by a page of this host. Browsers always
         name the sending page's origin on such requests; scripts cannot fake it."""
@@ -595,7 +603,7 @@ class Handler(BaseHTTPRequestHandler):
             return origin.lower() == self.host.public_url.lower()
         parts = urllib.parse.urlsplit(origin)
         here = self.headers.get("Host", "")
-        return bool(here) and parts.scheme in ("http", "https") and parts.netloc.lower() == here.lower()
+        return bool(here) and parts.scheme == self._arrived_by() and parts.netloc.lower() == here.lower()
 
     def _form_from_this_host(self):
         """Whether a form post was sent by a page of this host. The host's own

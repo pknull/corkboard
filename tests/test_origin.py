@@ -180,3 +180,47 @@ class SeveralOriginTests(OriginCase):
         for _ in range(self.host.attempts.limit + 1):
             self.type_code(["Origin: " + self.own, "Origin: " + OTHER])
         self.assertEqual(self.type_code(["Origin: " + self.own]), (303, True))
+
+
+class ArrivalSchemeTests(OriginCase):
+    """With no public_url, a change's Origin is the request's Host under the one
+    scheme the visitor came by. The host speaks plain HTTP itself; behind a
+    proxy, Secure cookies say that visitors reach the proxy over HTTPS."""
+
+    NAME = "board.example"
+    # (behind a proxy, Secure cookies, the scheme a change must name)
+    WAYS = ((False, True, "http"), (False, False, "http"), (True, True, "https"), (True, False, "http"))
+
+    def ways(self):
+        for behind_proxy, secure, scheme in self.WAYS:
+            self.host.behind_proxy, self.host.secure_cookies = behind_proxy, secure
+            with self.subTest(behind_proxy=behind_proxy, secure_cookies=secure):
+                yield scheme, "https" if scheme == "http" else "http"
+
+    def test_the_scheme_the_visitor_came_by_makes_every_change(self):
+        for scheme, _ in self.ways():
+            self.assert_made(self.every_change(), [f"Origin: {scheme}://{self.NAME}"], self.NAME)
+
+    def test_the_other_scheme_does_not(self):
+        for _, other in self.ways():
+            self.assert_refused(self.judged_by_origin(), [f"Origin: {other}://{self.NAME}"], self.NAME)
+
+    def test_no_header_of_the_request_changes_which_scheme_that_is(self):
+        for scheme, other in self.ways():
+            claims = [f"X-Forwarded-Proto: {other}", f"Forwarded: proto={other}", "X-Forwarded-Ssl: on"]
+            self.assert_refused(self.judged_by_origin(), [f"Origin: {other}://{self.NAME}", *claims], self.NAME)
+            self.assert_made(self.judged_by_origin(), [f"Origin: {scheme}://{self.NAME}", *claims], self.NAME)
+
+    def test_another_scheme_or_host_is_refused_as_before(self):
+        for scheme, _ in self.ways():
+            for origin in (f"ws://{self.NAME}", f"//{self.NAME}", self.NAME, OTHER, f"{scheme}://{self.NAME}:8080"):
+                self.assert_refused(self.judged_by_origin(), ["Origin: " + origin], self.NAME)
+
+    def test_the_scheme_may_be_written_in_either_case(self):
+        self.assert_made(self.judged_by_origin(), [f"Origin: HTTP://{self.NAME.upper()}"], self.NAME)
+
+    def test_a_public_url_decides_alone_however_the_host_is_run(self):
+        self.host.public_url = PUBLIC
+        for _ in self.ways():
+            self.assert_made(self.judged_by_origin(), ["Origin: " + PUBLIC], "inside.example")
+            self.assert_refused(self.judged_by_origin(), ["Origin: http://board.example"], "board.example")
