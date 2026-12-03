@@ -123,6 +123,10 @@ class OneOriginTests(OriginCase):
         for lines in (["Origin: " + OTHER], ["Origin: null"], []):
             self.assert_made(changes, lines)
 
+    def test_blanks_around_the_one_value_do_not_make_it_a_list(self):
+        changes = {"people_by_fetch_site": (self.give_by_fetch_site, 303), "code": (self.type_code, 303)}
+        self.assert_made(changes, [f"Origin:  \t{self.own} \t"])
+
     def test_a_public_url_is_the_origin_that_counts(self):
         self.host.public_url = PUBLIC
         self.assert_made(self.every_change(), ["Origin: " + PUBLIC])
