@@ -3,11 +3,18 @@
 
      <link rel="stylesheet" href="/_host/theme.css">
 
-   Gruvbox colours, light or dark as the visitor's system asks. Two values are
+   Gruvbox colours, light or dark as the visitor's system asks. Red is the
+   accent; links are written in ink with a red line under them. Some values are
    shifted from the published palette so that text stays at 4.5:1 or more on
-   both surfaces: the dark scheme's red is lighter and the light scheme's green
-   darker. System fonts only; nothing here loads anything, so a sandboxed page,
-   which can load nothing at all, may carry a copy of this file in a <style>.
+   both surfaces: the dark scheme's reds are lighter and the light scheme's
+   green darker.
+
+   Type is a serif for reading, a sans for headings and controls, and a mono
+   for labels, dates and code. As served at /_host/theme.css this file follows
+   the @font-face rules for the board's own copies of the first choice in each
+   stack. The file itself loads nothing, so a sandboxed page, which can load
+   nothing at all, may carry a copy of it in a <style>; the type there is the
+   next face in each stack that the visitor's machine has.
 
    A pin changes the look by setting these variables in its own stylesheet,
    for example `:root { --cb-measure: 60rem; }` for a wider page, or
@@ -16,18 +23,20 @@
 :root {
   color-scheme: light dark;
 
-  --cb-font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", Ubuntu, Cantarell,
-    "Helvetica Neue", Arial, sans-serif;
-  --cb-font-mono: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace;
+  --cb-font-serif: "Source Serif 4", ui-serif, Georgia, "Noto Serif", "Times New Roman", serif;
+  --cb-font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
+    "Noto Sans", Ubuntu, Cantarell, "Helvetica Neue", Arial, sans-serif;
+  --cb-font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono",
+    "Liberation Mono", monospace;
 
-  /* Type: a scale of about 1.25 from the visitor's own base size. */
+  /* Type: sizes from the visitor's own base size, the body a step above it. */
   --cb-size-sm: 0.875rem;
-  --cb-size-base: 1rem;
+  --cb-size-base: 1.0625rem;
   --cb-size-lg: 1.25rem;
   --cb-size-xl: 1.5rem;
-  --cb-size-2xl: 2rem;
-  --cb-leading: 1.55;
-  --cb-leading-tight: 1.2;
+  --cb-size-2xl: 2.25rem;
+  --cb-leading: 1.65;
+  --cb-leading-tight: 1.18;
 
   /* Space. */
   --cb-space-1: 0.25rem;
@@ -38,7 +47,7 @@
   --cb-space-6: 2rem;
   --cb-space-7: 3rem;
 
-  --cb-radius: 0.375rem;
+  --cb-radius: 0.125rem;
   --cb-measure: 44rem;
 
   /* Colours, light (Gruvbox light, faded accents). */
@@ -47,12 +56,12 @@
   --cb-field: #f9f5d7;            /* inside inputs */
   --cb-text: #3c3836;
   --cb-muted: #665c54;
-  --cb-accent: #af3a03;           /* the main button, and text that should stand out */
+  --cb-accent: #9d0006;           /* the main button, link lines, and text that should stand out */
   --cb-on-accent: #fbf1c7;        /* text on the accent */
   --cb-border: #d5c4a1;           /* rules and dividers; decoration only */
   --cb-control-border: #7c6f64;   /* the edge of an input or a button */
-  --cb-link: #076678;
-  --cb-focus: #076678;
+  --cb-link: #3c3836;             /* ink: the accent line under it marks a link */
+  --cb-focus: #9d0006;
   --cb-danger: #9d0006;
   --cb-success: #6e690d;
 }
@@ -65,12 +74,12 @@
     --cb-field: #1d2021;
     --cb-text: #ebdbb2;
     --cb-muted: #bdae93;
-    --cb-accent: #fe8019;
+    --cb-accent: #ff6453;
     --cb-on-accent: #282828;
     --cb-border: #504945;
     --cb-control-border: #928374;
-    --cb-link: #83a598;
-    --cb-focus: #83a598;
+    --cb-link: #ebdbb2;
+    --cb-focus: #ff6453;
     --cb-danger: #fc6857;
     --cb-success: #b8bb26;
   }
@@ -88,7 +97,7 @@ body {
   padding: var(--cb-space-6) var(--cb-space-4) var(--cb-space-7);
   background: var(--cb-surface);
   color: var(--cb-text);
-  font-family: var(--cb-font-sans);
+  font-family: var(--cb-font-serif);
   font-size: var(--cb-size-base);
   line-height: var(--cb-leading);
   overflow-wrap: break-word;
@@ -96,10 +105,13 @@ body {
 
 h1, h2, h3, h4, h5, h6 {
   margin: var(--cb-space-6) 0 var(--cb-space-3);
+  font-family: var(--cb-font-sans);
   line-height: var(--cb-leading-tight);
-  font-weight: 650;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
 }
-h1 { margin-top: 0; font-size: var(--cb-size-2xl); letter-spacing: -0.01em; }
+h1 { margin-top: 0; font-size: var(--cb-size-2xl); font-weight: 700; letter-spacing: -0.02em; }
 h2 { font-size: var(--cb-size-xl); }
 h3 { font-size: var(--cb-size-lg); }
 h4, h5, h6 { font-size: var(--cb-size-base); }
@@ -107,31 +119,39 @@ h4, h5, h6 { font-size: var(--cb-size-base); }
 p, ul, ol, dl, pre, blockquote, figure, table { margin: 0 0 var(--cb-space-4); }
 ul, ol { padding-left: var(--cb-space-5); }
 li + li { margin-top: var(--cb-space-1); }
-dt { font-weight: 600; }
+li::marker { color: var(--cb-muted); }
+dt { font-family: var(--cb-font-sans); font-weight: 600; }
 dd { margin: 0 0 var(--cb-space-2) var(--cb-space-4); }
 small { font-size: var(--cb-size-sm); }
 strong, b { font-weight: 650; }
 
-a { color: var(--cb-link); text-underline-offset: 0.15em; }
+a {
+  color: var(--cb-link);
+  text-decoration-color: var(--cb-accent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+}
+/* :where keeps this no stronger than `a`, so a pin's own link colours hold. */
+a:where(:hover) { color: var(--cb-accent); }
 a:hover { text-decoration-thickness: 2px; }
 
 :focus-visible { outline: 3px solid var(--cb-focus); outline-offset: 2px; }
 
-hr { border: 0; border-top: 1px solid var(--cb-border); margin: var(--cb-space-6) 0; }
+hr { border: 0; border-top: 1px dashed var(--cb-border); margin: var(--cb-space-6) 0; }
 
 blockquote {
   margin-left: 0;
   padding-left: var(--cb-space-4);
-  border-left: 3px solid var(--cb-border);
+  border-left: 2px solid var(--cb-accent);
   color: var(--cb-muted);
 }
 
-code, kbd, samp, pre { font-family: var(--cb-font-mono); font-size: 0.9em; }
+code, kbd, samp, pre { font-family: var(--cb-font-mono); font-size: 0.85em; }
 code, kbd {
   padding: 0.05em 0.3em;
   background: var(--cb-surface-raised);
   border: 1px solid var(--cb-border);
-  border-radius: 0.25rem;
+  border-radius: var(--cb-radius);
 }
 pre {
   padding: var(--cb-space-3) var(--cb-space-4);
@@ -139,7 +159,7 @@ pre {
   background: var(--cb-surface-raised);
   border: 1px solid var(--cb-border);
   border-radius: var(--cb-radius);
-  line-height: 1.45;
+  line-height: 1.5;
 }
 pre code { padding: 0; background: none; border: 0; font-size: inherit; }
 
@@ -148,19 +168,37 @@ img, video { max-width: 100%; height: auto; }
 table { border-collapse: collapse; }
 th, td {
   padding: var(--cb-space-2) var(--cb-space-3);
-  border-bottom: 1px solid var(--cb-border);
+  border-bottom: 1px dashed var(--cb-border);
   text-align: left;
   vertical-align: top;
 }
-th { font-weight: 650; }
-thead th { border-bottom: 2px solid var(--cb-control-border); }
+th { font-family: var(--cb-font-sans); font-weight: 600; }
+thead th { border-bottom: 1px solid var(--cb-control-border); }
 caption { padding-bottom: var(--cb-space-2); color: var(--cb-muted); text-align: left; }
 
-details > summary { cursor: pointer; }
+details > summary { font-family: var(--cb-font-sans); cursor: pointer; }
+
+/* The head of a page, as the board writes one for markdown: a rule under the
+   title, and the date as a small label. */
+:where(body > main > article) > header {
+  margin-bottom: var(--cb-space-6);
+  padding-bottom: var(--cb-space-4);
+  border-bottom: 1px solid var(--cb-border);
+}
+body > main > article > header > :last-child { margin-bottom: 0; }
+
+/* Small labels: a page's date, a table's caption, the name of a form's field. */
+:where(body > main > article > header) time, caption, .cb-field > label {
+  font-family: var(--cb-font-mono);
+  font-size: 0.75rem;
+  font-weight: 500;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
 
 /* Controls. */
 
-input, select, textarea, button { font: inherit; color: inherit; max-width: 100%; }
+input, select, textarea, button { font: inherit; font-family: var(--cb-font-sans); color: inherit; max-width: 100%; }
 
 input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"],
            [type="submit"], [type="button"], [type="reset"], [type="image"]),
@@ -193,7 +231,7 @@ button, input[type="submit"], input[type="button"], input[type="reset"] {
   cursor: pointer;
 }
 button:hover, input[type="submit"]:hover, input[type="button"]:hover, input[type="reset"]:hover {
-  border-color: var(--cb-text);
+  border-color: var(--cb-accent);
 }
 /* The main action of a form. */
 button[type="submit"], input[type="submit"], .cb-primary {
@@ -201,12 +239,26 @@ button[type="submit"], input[type="submit"], .cb-primary {
   color: var(--cb-on-accent);
   border-color: var(--cb-accent);
 }
+/* The main action, and the other buttons the board's own script builds, in
+   small capitals; no stronger than `button`, so a pin's own rule for its
+   buttons holds. */
+button:where([type="submit"], .cb-primary, .cb-remove, .cb-signout), input:where([type="submit"]) {
+  font-size: var(--cb-size-sm);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+button[type="submit"]:hover, input[type="submit"]:hover, .cb-primary:hover {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
 button:disabled, input:disabled, select:disabled, textarea:disabled { opacity: 0.6; cursor: not-allowed; }
 
 /* The link back that the board writes at the top right of a rendered markdown
    page and of its index. */
 
-.cb-back { margin: 0 0 var(--cb-space-3); font-size: var(--cb-size-sm); text-align: right; }
+.cb-back { margin: 0 0 var(--cb-space-3); font-family: var(--cb-font-mono); font-size: 0.8125rem; text-align: right; }
+.cb-back a { color: var(--cb-muted); }
+.cb-back a:hover { color: var(--cb-accent); }
 
 /* A few names a pin may use. */
 
@@ -225,11 +277,19 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { opacity: 0
 .cb-form > * { margin: 0; }
 .cb-form > * + * { margin-top: var(--cb-space-3); }
 .cb-form > .cb-problem:empty { margin-top: 0; }
-.cb-field > label { display: block; margin-bottom: var(--cb-space-1); font-weight: 600; }
+.cb-field > label { display: block; margin-bottom: var(--cb-space-1); }
 .cb-field > :is(input, select, textarea):not([type="checkbox"]) { display: block; width: 100%; }
 .cb-bool { display: flex; align-items: center; gap: var(--cb-space-2); }
-.cb-bool > label { display: inline; margin: 0; font-weight: normal; }
-.cb-problem { color: var(--cb-danger); }
+.cb-bool > label {
+  display: inline;
+  margin: 0;
+  font-family: var(--cb-font-sans);
+  font-size: var(--cb-size-base);
+  font-weight: normal;
+  letter-spacing: normal;
+  text-transform: none;
+}
+.cb-problem { color: var(--cb-danger); font-family: var(--cb-font-sans); }
 .cb-remove { background: transparent; color: var(--cb-danger); border-color: var(--cb-danger); }
 .cb-remove:hover { border-color: var(--cb-danger); text-decoration: underline; }
 .cb-provider {
@@ -237,11 +297,15 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { opacity: 0
   margin: 0 var(--cb-space-1) var(--cb-space-1) 0;
   padding: 0.3rem 0.85rem;
   border: 1px solid var(--cb-control-border);
-  border-radius: 999px;
+  border-radius: var(--cb-radius);
+  font-family: var(--cb-font-sans);
+  font-size: var(--cb-size-sm);
   font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
   text-decoration: none;
 }
-.cb-provider:hover { border-color: var(--cb-link); text-decoration: underline; }
+.cb-provider:hover { border-color: var(--cb-accent); text-decoration: underline; }
 
 @media (max-width: 30rem) {
   body { padding: var(--cb-space-5) var(--cb-space-4) var(--cb-space-6); }

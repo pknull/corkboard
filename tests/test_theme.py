@@ -24,6 +24,12 @@ CONTROL_PAIRS = [("control-border", back) for back in ("surface", "surface-raise
     ("accent", "surface"), ("accent", "surface-raised"), ("danger", "surface"), ("danger", "surface-raised")]
 
 
+# The names a pin may rely on, as docs/writing-a-pin.md gives them.
+VARIABLES = (["font-serif", "font-sans", "font-mono", "size-sm", "size-base", "size-lg", "size-xl", "size-2xl",
+              "leading", "leading-tight", "radius", "measure"] + [f"space-{n}" for n in range(1, 8)] + list(COLOURS))
+GUIDE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "writing-a-pin.md")
+
+
 def read_theme():
     with open(THEME_FILE, encoding="utf-8") as handle:
         return handle.read()
@@ -91,7 +97,37 @@ class ThemeFileTests(unittest.TestCase):
         found = re.search(r"(?i)url\s*\(|@import|@font-face|https?:", css)
         self.assertIsNone(found, found and f"theme.css loads something: {found.group(0)!r}")
 
-    def test_it_names_type_and_spacing_scales_and_system_fonts_only(self):
+    def test_the_variables_a_pin_may_rely_on_all_exist(self):
+        root = re.search(r":root\s*\{([^}]*)\}", re.sub(r"/\*.*?\*/", "", read_theme(), flags=re.S)).group(1)
+        declared = set(re.findall(r"--cb-([a-z0-9-]+)\s*:", root))
+        self.assertEqual(sorted(set(VARIABLES) - declared), [])
+        with open(GUIDE, encoding="utf-8") as handle:
+            named = set(re.findall(r"--cb-([a-z0-9-]*[a-z0-9])", handle.read()))
+        self.assertEqual(sorted(named - declared), [])
+
+    def test_red_is_the_accent_and_links_are_ink_with_a_red_line(self):
+        for colours, red in zip(schemes(read_theme()), ("#9d0006", "#ff6453")):
+            self.assertEqual((colours["accent"], colours["focus"]), (red, red))
+            self.assertEqual(colours["link"], colours["text"])
+        link = re.search(r"(?m)^a \{([^}]*)\}", read_theme()).group(1)
+        self.assertIn("color: var(--cb-link);", link)
+        self.assertIn("text-decoration-color: var(--cb-accent);", link)
+
+    def test_a_serif_for_reading_a_sans_for_headings_and_controls_a_mono_for_labels(self):
+        css = re.sub(r"/\*.*?\*/", "", read_theme(), flags=re.S)
+        for name, first, fallback, last in (("serif", "Source Serif 4", "Georgia", "serif"),
+                                            ("sans", "IBM Plex Sans", "system-ui", "sans-serif"),
+                                            ("mono", "JetBrains Mono", "ui-monospace", "monospace")):
+            stack = [part.strip().strip('"') for part in
+                     re.search(rf"--cb-font-{name}\s*:([^;]*);", css).group(1).split(",")]
+            self.assertEqual((stack[0], stack[-1]), (first, last))
+            self.assertIn(fallback, stack)
+        self.assertRegex(css, r"(?s)\nbody \{[^}]*font-family: var\(--cb-font-serif\);")
+        self.assertRegex(css, r"(?s)h1, h2, h3, h4, h5, h6 \{[^}]*font-family: var\(--cb-font-sans\);")
+        self.assertIn("--cb-size-base: 1.0625rem;", css)
+        self.assertIn("--cb-leading: 1.65;", css)
+
+    def test_it_names_type_and_spacing_scales_and_system_fallbacks(self):
         css = read_theme()
         for name in ("font-sans", "font-mono", "size-sm", "size-base", "size-lg", "size-xl", "size-2xl",
                      "space-1", "space-2", "space-3", "space-4", "space-5", "space-6", "space-7"):

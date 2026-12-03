@@ -5,43 +5,68 @@ main { max-width: 34rem; margin: 12vh auto var(--cb-space-7); padding: 0 var(--c
 main.wide { max-width: 64rem; margin-top: 6vh; }
 
 /* The index: a list of pins. */
-.pins { list-style: none; padding: 0; margin: 0 0 var(--cb-space-5); border-top: 1px solid var(--cb-border); }
-.pins li { margin: 0; padding: var(--cb-space-3) 0; border-bottom: 1px solid var(--cb-border); }
-.pins a { font-size: var(--cb-size-lg); font-weight: 650; }
+.pins {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 var(--cb-space-5);
+  border-block: 1px solid var(--cb-border);
+}
+.pins li { margin: 0; padding: var(--cb-space-3) 0; }
+.pins li + li { border-top: 1px dashed var(--cb-border); }
+/* A row's title needs no line under it until it is pointed at or reached. */
+.pins a { font-family: var(--cb-font-sans); font-size: 1.125rem; font-weight: 600; text-decoration-line: none; }
+.pins a:hover, .pins a:focus-visible { text-decoration-line: underline; }
+.pins time, .pins em {
+  margin-left: var(--cb-space-2);
+  color: var(--cb-muted);
+  font-family: var(--cb-font-mono);
+  font-size: 0.75rem;
+  font-style: normal;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
 .pins em {
   display: inline-block;
-  margin-left: var(--cb-space-2);
-  padding: 0 var(--cb-space-2);
+  padding: 0 0.4rem;
   border: 1px solid var(--cb-border);
-  border-radius: 999px;
-  color: var(--cb-muted);
-  font-size: var(--cb-size-sm);
-  font-style: normal;
-  vertical-align: 0.15em;
+  border-radius: var(--cb-radius);
+  font-size: 0.6875rem;
 }
 .pins span { display: block; color: var(--cb-muted); }
-.pins time { margin-left: var(--cb-space-2); color: var(--cb-muted); font-size: var(--cb-size-sm); white-space: nowrap; }
 
 /* The prompt for a code. */
 main > form { display: grid; gap: var(--cb-space-2); margin-bottom: var(--cb-space-5); }
-main > form label { font-weight: 600; }
+main > form label {
+  font-family: var(--cb-font-mono);
+  font-size: 0.75rem;
+  font-weight: 500;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
 main > form button { justify-self: start; margin-top: var(--cb-space-2); }
 .problem { color: var(--cb-danger); margin: 0 0 var(--cb-space-3); }
-.or { margin-top: var(--cb-space-6); padding-top: var(--cb-space-4); border-top: 1px solid var(--cb-border); }
+.or { margin-top: var(--cb-space-6); padding-top: var(--cb-space-4); border-top: 1px dashed var(--cb-border); }
 
 /* The People page. On a narrow screen the box around the table scrolls
    sideways; the table itself stays a table. Its buttons are many and equal,
    so none is the accent: taking access away is marked as a removal. */
 .people-scroll { overflow-x: auto; margin: 0 0 var(--cb-space-5); }
 .people { width: 100%; margin: 0; font-size: var(--cb-size-sm); }
-.people th span { display: block; font-weight: normal; color: var(--cb-muted); }
+.people th span {
+  display: block;
+  color: var(--cb-muted);
+  font-family: var(--cb-font-mono);
+  font-size: 0.75rem;
+  font-weight: normal;
+}
 .people form { display: block; margin: 0 0 var(--cb-space-1); }
 .people button {
   padding: 0.2rem 0.6rem;
   background: var(--cb-surface-raised);
   color: var(--cb-text);
   border-color: var(--cb-control-border);
-  font-size: var(--cb-size-sm);
+  font-size: 0.75rem;
 }
 .people button.cb-remove { background: transparent; color: var(--cb-danger); border-color: var(--cb-danger); }
 .people .has { white-space: nowrap; color: var(--cb-success); font-weight: 600; }
