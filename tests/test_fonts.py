@@ -20,6 +20,18 @@ ASSETS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))
 FONT_DIR = os.path.join(ASSETS, "fonts")
 FOREVER = "public, max-age=31536000, immutable"
 FAMILIES = ("Source Serif 4", "IBM Plex Sans", "JetBrains Mono")
+ADOBE = "\u00a9 2014 - 2021 Adobe Systems Incorporated (http://www.adobe.com/), with Reserved Font Name \u2018Source\u2019."
+# What the notice owes each shipped file, as its own name table has it: its
+# family, its copyright line and the licence address. A new file needs a row.
+NOTICED = {
+    "ibm-plex-sans.e2291e842cf5.woff2": (
+        "IBM Plex Sans", "Copyright 2019 IBM Corp. All rights reserved.", "http://scripts.sil.org/OFL"),
+    "jetbrains-mono.83c005d49d8a.woff2": (
+        "JetBrains Mono", "Copyright 2020 The JetBrains Mono Project Authors "
+        "(https://github.com/JetBrains/JetBrainsMono)", "https://scripts.sil.org/OFL"),
+    "source-serif-4-italic.09147e39b7b7.woff2": ("Source Serif 4", ADOBE, "http://scripts.sil.org/OFL"),
+    "source-serif-4.f2ea9c12d2fe.woff2": ("Source Serif 4", ADOBE, "http://scripts.sil.org/OFL"),
+}
 
 
 def font_files():
@@ -56,15 +68,20 @@ class FontFileTests(unittest.TestCase):
             digest = hashlib.sha256(read("fonts", name)).hexdigest()[:12]
             self.assertRegex(name, rf"\A[a-z0-9-]+\.{digest}\.woff2\Z")
 
-    def test_the_notice_names_every_file_its_family_and_the_licence(self):
+    def test_the_notice_gives_each_file_its_family_copyright_and_licence(self):
         notice = read("fonts", "NOTICE").decode("utf-8")
-        for name in font_files():
-            self.assertIn(name, notice)
-        for family in FAMILIES:
-            self.assertIn(family, notice)
+        self.assertEqual(sorted(NOTICED), font_files())
+        for name, (family, copyright_line, address) in NOTICED.items():
+            # A file's entry is its name on a line and the indented lines under it.
+            entries = re.findall(rf"(?m)^{re.escape(name)}\n((?:  .*\n)+)", notice)
+            self.assertEqual(len(entries), 1, name)
+            lines = entries[0].splitlines()
+            self.assertTrue(lines[0].startswith(f"  Family: {family}, "), (name, lines[0]))
+            self.assertIn(f"  Copyright line in the file: {copyright_line}", lines, name)
+            self.assertIn(f"  Licence address in the file: {address}", lines, name)
+        self.assertIn("All are licensed\nunder the SIL Open Font License, Version 1.1", notice)
         for part in ("SIL OPEN FONT LICENSE Version 1.1", "PERMISSION & CONDITIONS", "TERMINATION", "DISCLAIMER"):
             self.assertIn(part, notice)
-        self.assertGreaterEqual(notice.count("Copyright line in the file:"), 3)
 
 
 class ServedThemeFontTests(ServerCase):
