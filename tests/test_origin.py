@@ -127,6 +127,12 @@ class OneOriginTests(OriginCase):
         changes = {"people_by_fetch_site": (self.give_by_fetch_site, 303), "code": (self.type_code, 303)}
         self.assert_made(changes, [f"Origin:  \t{self.own} \t"])
 
+    def test_a_multipart_request_is_not_taken_for_one_that_hides_a_line(self):
+        # The header parser faults the body it was never given for any multipart
+        # type; a script's fetch of a FormData sends one.
+        for kind in ("multipart/form-data; boundary=x", "multipart/form-data"):
+            self.assert_made({"logout": (self.logout, 200)}, [f"Content-Type: {kind}", "Origin: " + self.own])
+
     def test_a_public_url_is_the_origin_that_counts(self):
         self.host.public_url = PUBLIC
         self.assert_made(self.every_change(), ["Origin: " + PUBLIC])
@@ -169,6 +175,12 @@ class SeveralOriginTests(OriginCase):
         # or at a stray CR that it takes for the end of the headers.
         for odd in (["this line has no colon"], ["Origin : " + OTHER], ["X-Odd: a\r"]):
             self.assert_refused(self.every_change(), ["Origin: " + self.own, *odd, "Origin: " + OTHER])
+
+    def test_a_multipart_type_does_not_cover_for_a_hidden_origin(self):
+        kind = "Content-Type: multipart/form-data; boundary=x"
+        for odd in (["this line has no colon"], ["--x"], ["X-Odd: a\r"]):
+            self.assert_refused({"logout": (self.logout, 200)},
+                                [kind, "Origin: " + self.own, *odd, "Origin: " + OTHER])
 
     def test_reading_is_not_a_change_and_is_still_answered(self):
         status, _, _ = self.wire("GET", "/wall/api/state", ["Origin: " + self.own, "Origin: " + OTHER])

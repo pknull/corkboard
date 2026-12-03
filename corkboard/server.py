@@ -22,6 +22,7 @@ A client that reads a large reply slowly can still occupy a connection until
 the write timeout. Limiting that per visitor is the proxy's job.
 """
 
+import email.errors
 import hashlib
 import html
 import json
@@ -65,6 +66,10 @@ PEOPLE_CHANGES = {"give": "gave reading to", "remove": "took reading and writing
 LENGTH = re.compile(r"[0-9]{1,9}\Z")
 # One origin holds neither a comma nor white space: either makes an Origin value a list.
 ORIGIN_LIST = re.compile(r"[,\s]")
+# The header parser reads the headers as a whole message, so for any multipart type
+# it faults the body it was not given. These faults say nothing about the header lines.
+NO_BODY_DEFECTS = (email.errors.NoBoundaryInMultipartDefect, email.errors.StartBoundaryNotFoundDefect,
+                   email.errors.CloseBoundaryNotFoundDefect, email.errors.MultipartInvariantViolationDefect)
 MAX_EXCHANGES = 8
 MAX_JSON_BYTES = 8192
 JSON = "application/json"
@@ -584,7 +589,8 @@ class Handler(BaseHTTPRequestHandler):
         A browser sends none of these, and nothing is changed for one."""
         sent = self.headers.get_all("Origin") or []
         return (len(sent) > 1 or any(ORIGIN_LIST.search(value.strip(" \t")) for value in sent)
-                or bool(self.headers.defects) or self._bare_cr)
+                or any(not isinstance(fault, NO_BODY_DEFECTS) for fault in self.headers.defects)
+                or self._bare_cr)
 
     def _arrived_by(self):
         """The scheme a visitor's request is taken to have come by, which a
