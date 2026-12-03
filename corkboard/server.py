@@ -63,6 +63,8 @@ MAX_PEOPLE = 500
 PEOPLE_CHANGES = {"give": "gave reading to", "remove": "took reading and writing from",
                   "write": "gave writing to", "nowrite": "took writing from"}
 LENGTH = re.compile(r"[0-9]{1,9}\Z")
+# One origin holds neither a comma nor white space: either makes an Origin value a list.
+ORIGIN_LIST = re.compile(r"[,\s]")
 MAX_EXCHANGES = 8
 MAX_JSON_BYTES = 8192
 JSON = "application/json"
@@ -574,9 +576,20 @@ class Handler(BaseHTTPRequestHandler):
                 pass  # being remembered is a convenience; the code still opens the page
         return True
 
+    def _several_origins(self):
+        """Whether this request names more than one Origin, or may: two Origin
+        lines, whatever they say; one line holding a list; or a header block
+        the parser did not take as written, where a second line may be hidden.
+        A browser sends none of these, and nothing is changed for one."""
+        sent = self.headers.get_all("Origin") or []
+        return (len(sent) > 1 or any(ORIGIN_LIST.search(value.strip(" \t")) for value in sent)
+                or bool(self.headers.defects) or self._bare_cr)
+
     def _from_this_site(self):
         """Whether a change was sent by a page of this host. Browsers always
         name the sending page's origin on such requests; scripts cannot fake it."""
+        if self._several_origins():
+            return False
         origin = self.headers.get("Origin", "")
         if self.host.public_url:
             return origin.lower() == self.host.public_url.lower()
@@ -590,9 +603,12 @@ class Handler(BaseHTTPRequestHandler):
         "null", so the browser's other statement of where a request came from
         is taken: Sec-Fetch-Site, which no page's script can set. Only
         "same-origin" counts; another host of the same site does not. A
-        browser too old to send it is judged by its Origin."""
+        browser too old to send it is judged by its Origin. Either way a form
+        that names several Origins is not taken."""
         site = self.headers.get("Sec-Fetch-Site")
-        return site == "same-origin" if site is not None else self._from_this_site()
+        if site is None:
+            return self._from_this_site()
+        return site == "same-origin" and not self._several_origins()
 
     def _back(self, fallback):
         """The link back for this request's page: see backlink.link."""
@@ -895,6 +911,9 @@ class Handler(BaseHTTPRequestHandler):
         if app is None or app.error is not None or app.manifest["read"] != "code":
             return
         self._only(method, "POST")
+        # The code, not the origin, is what lets a visitor in; several Origins are refused as for any change.
+        if self._several_origins():
+            raise Reply(403, "That request did not come from this site.\n")
         code = self._form_value("code")
         attempts = self.host.attempts
         who = (gate.client_key(self._client()), name)

@@ -235,7 +235,11 @@ DELETE /<pin>/api/<collection>/<id>
 ```
 
 Every change needs a signed-in person and this host's own `Origin`. Creating and
-editing carry a JSON body of at most 8 KiB; removing carries none.
+editing carry a JSON body of at most 8 KiB; removing carries none. A request
+that would change anything, entering a code and the People page included, is
+refused if it names more than one `Origin`: two header lines, a list on one
+line, or a header block the host could not read as written, where a second line
+might be hidden.
 
 One pin holds at most 1,000 records and 1 MiB of record data in all, so the
 reply to `state` stays small. A collection cannot be named `state`.
