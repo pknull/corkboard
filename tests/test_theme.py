@@ -29,6 +29,12 @@ def read_theme():
         return handle.read()
 
 
+def served_theme():
+    """/_host/theme.css as the board sends it: the font faces, then theme.css."""
+    with open(os.path.join(os.path.dirname(THEME_FILE), "fonts.css"), encoding="utf-8") as handle:
+        return handle.read() + read_theme()
+
+
 def schemes(css):
     """The colour variables of the light scheme (the first :root block) and the dark
     one (the :root inside the prefers-color-scheme: dark query), as {name: '#rrggbb'}."""
@@ -79,7 +85,8 @@ class ThemeFileTests(unittest.TestCase):
 
     def test_it_loads_nothing_so_a_copy_works_anywhere(self):
         # The board's policy is default-src 'self', and a sandboxed page may load
-        # nothing at all: the theme names no font, image or other sheet to fetch.
+        # nothing at all: the file names no font, image or other sheet to fetch.
+        # The font faces the board serves in front of it are in fonts.css.
         css = re.sub(r"/\*.*?\*/", "", read_theme(), flags=re.S)
         found = re.search(r"(?i)url\s*\(|@import|@font-face|https?:", css)
         self.assertIsNone(found, found and f"theme.css loads something: {found.group(0)!r}")
@@ -105,12 +112,12 @@ class ThemeServedTests(ServerCase):
         self.assertEqual(headers["x-frame-options"], "DENY")
         self.assertNotIn("access-control-allow-origin", headers)
         self.assertNotIn("set-cookie", headers)
-        self.assertEqual(body, read_theme().encode("utf-8"))
+        self.assertEqual(body, served_theme().encode("utf-8"))
 
     def test_head_and_other_methods(self):
         status, headers, body = self.request("HEAD", "/_host/theme.css")
         self.assertEqual((status, body), (200, b""))
-        self.assertEqual(int(headers["content-length"]), len(read_theme().encode("utf-8")))
+        self.assertEqual(int(headers["content-length"]), len(served_theme().encode("utf-8")))
         status, headers, _ = self.request("POST", "/_host/theme.css", "x")
         self.assertEqual(status, 405)
         self.assertEqual(headers["allow"], "GET, HEAD")
@@ -124,7 +131,7 @@ class ThemeServedTests(ServerCase):
             self.assertNotIn(b"--cb-", body, path)
 
     def test_a_query_does_not_change_what_is_served(self):
-        self.assertEqual(self.get("/_host/theme.css?v=2")[2], read_theme().encode("utf-8"))
+        self.assertEqual(self.get("/_host/theme.css?v=2")[2], served_theme().encode("utf-8"))
 
 
 class BoardPagesTests(ServerCase):

@@ -67,12 +67,20 @@ JSON = "application/json"
 JSON_UTF8 = "application/json; charset=utf-8"
 MAX_LINGER_BYTES = 64 * 1024
 LINGER_SECONDS = 1.0
+# The theme's fonts. A name carries a digest of its file, so the address may be
+# kept for good: a changed file has a new name, which assets/fonts.css names.
+FONTS = ("fonts/ibm-plex-sans.e2291e842cf5.woff2", "fonts/jetbrains-mono.83c005d49d8a.woff2",
+         "fonts/source-serif-4-italic.09147e39b7b7.woff2", "fonts/source-serif-4.f2ea9c12d2fe.woff2")
 # What the host serves under /_host/ from its own folder. theme.css is the
 # board's look, which its own pages and any ordinary pin share.
 ASSETS = {"theme.css": "text/css; charset=utf-8", "host.css": "text/css; charset=utf-8",
-          "client.js": "text/javascript; charset=utf-8"}
+          "client.js": "text/javascript; charset=utf-8", **dict.fromkeys(FONTS, "font/woff2")}
 ASSET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
-CACHE = {"public": "no-cache", "private": "private, no-cache", "none": "no-store"}
+# Files sent in front of an asset. theme.css on its own loads nothing, so that a
+# sandboxed page may carry a copy; as served it begins with the font faces.
+IN_FRONT = {"theme.css": ("fonts.css",)}
+CACHE = {"public": "no-cache", "private": "private, no-cache", "none": "no-store",
+         "forever": "public, max-age=31536000, immutable"}
 
 PAGE = """<!doctype html>
 <html lang="en">
@@ -104,7 +112,9 @@ class Reply(Exception):
     """Raised anywhere in routing to answer the request.
 
     cache: "public" (any cache may keep it, but must ask again each time),
-    "private" (only the visitor's own browser may), or "none".
+    "private" (only the visitor's own browser may), "forever" (any cache,
+    without asking: only for an address that changes with its contents), or
+    "none".
     """
 
     def __init__(self, status, body="", content_type=PLAIN, headers=(), cache="none", policy=CSP):
@@ -745,8 +755,11 @@ class Handler(BaseHTTPRequestHandler):
     def _host_route(self, method, rest):
         if rest in ASSETS:
             self._only(method, "GET", "HEAD")
-            with open(os.path.join(ASSET_DIR, rest), "rb") as handle:
-                raise Reply(200, handle.read(), ASSETS[rest], cache="public")
+            parts = []
+            for name in (*IN_FRONT.get(rest, ()), rest):
+                with open(os.path.join(ASSET_DIR, name), "rb") as handle:
+                    parts.append(handle.read())
+            raise Reply(200, b"".join(parts), ASSETS[rest], cache="forever" if rest in FONTS else "public")
         if rest == "pins.json":
             # The index page as data. It asks for no cookie, and it says what the index says to every
             # visitor. It is read by pages on this site and, only from the origins host.json names in
