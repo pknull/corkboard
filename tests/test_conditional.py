@@ -1,6 +1,7 @@
 """If-None-Match on a pin's files and rendered markdown pages, and what a 304
 carries."""
 
+import http.client
 import os
 
 from corkboard.server import CSP
@@ -38,6 +39,27 @@ class IfNoneMatchCase(ServerCase):
 
     def test_a_star_matches_whatever_there_is(self):
         self.answers(("*", "* "), 304)
+
+    def ask_in_lines(self, path, fields):
+        """The status for a request with one If-None-Match line for each of `fields`."""
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            conn.putrequest("GET", path)
+            for field in fields:
+                conn.putheader("If-None-Match", field)
+            conn.endheaders()
+            return conn.getresponse().status
+        finally:
+            conn.close()
+
+    def test_several_lines_are_one_list(self):
+        for path in PATHS:
+            etag = self.get(path)[1]["etag"]
+            for fields, expected in (((etag, '"other"'), 304), (('"other"', "W/" + etag), 304),
+                                     (('"other"', '"more"', etag), 304), (('"other"', '"more"'), 200),
+                                     (("*", '"other"'), 200), (('"other"', "*"), 200)):
+                with self.subTest(path=path, fields=fields):
+                    self.assertEqual(self.ask_in_lines(path, fields), expected)
 
     def test_what_names_something_else_does_not_match(self):
         self.answers(('"other"', 'W/"other"', "w/E", "W/W/E", "W/ E", '*, "other"', '"other", *', "W/*", "**", ""), 200)

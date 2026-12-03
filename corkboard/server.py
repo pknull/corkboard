@@ -625,8 +625,9 @@ class Handler(BaseHTTPRequestHandler):
     def _holds(self, etag):
         """Whether If-None-Match says the visitor already holds the file or page
         that `etag` names: the tag is among those listed, marked weak or not,
-        or the whole field is `*`, which anything there is to be had matches."""
-        field = self.headers.get("If-None-Match", "").strip()
+        or the whole field is `*`, which anything there is to be had matches.
+        Several lines of the field are one list."""
+        field = ",".join(self.headers.get_all("If-None-Match") or []).strip()
         return field == "*" or etag in (part.strip().removeprefix("W/") for part in field.split(","))
 
     def _query(self):
