@@ -715,12 +715,12 @@ class Handler(BaseHTTPRequestHandler):
             raise Reply(404, NOT_FOUND, cache=cache)
         file_path, content_type, etag = found
         tag = [("ETag", etag)]
-        if self._holds(etag):
-            raise Reply(304, b"", content_type, headers=tag, cache=cache, policy=policy)
         try:
             with open(file_path, "rb") as handle:
                 current = file_tag(os.fstat(handle.fileno()))
-                body = handle.read()
+                # Only a file that is still there, and unchanged, is one a visitor can be said to hold.
+                held = current == etag and self._holds(etag)
+                body = b"" if held else handle.read()
         except OSError:
             raise Reply(404, NOT_FOUND, cache=cache) from None
         if current != etag:
@@ -732,7 +732,7 @@ class Handler(BaseHTTPRequestHandler):
             if reloaded:
                 raise Reply(503, "This page is being updated. Try again in a moment.\n")
             return self._route(method, path, reloaded=True)
-        raise Reply(200, body, content_type, headers=tag, cache=cache, policy=policy)
+        raise Reply(304 if held else 200, body, content_type, headers=tag, cache=cache, policy=policy)
 
     # The data API. Every reply is JSON and none is cached.
 

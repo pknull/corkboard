@@ -1,6 +1,8 @@
 """If-None-Match on a pin's files and rendered markdown pages, and what a 304
 carries."""
 
+import os
+
 from corkboard.server import CSP
 from tests.support import write_app
 from tests.test_server import ServerCase
@@ -78,3 +80,58 @@ class IfNoneMatchCase(ServerCase):
         self.assertEqual(status, 200)
         self.assertIn(b"Access code needed", body)
         self.assertNotIn("etag", headers)
+
+
+class FileNoLongerAsLoadedTests(ServerCase):
+    """A file removed or rewritten while the board still holds what it read of
+    the folder: no tag, and no star, confirms the file that was."""
+
+    def setUp(self):
+        super().setUp()
+        write_app(self.apps, "shelf", {"title": "Shelf"})
+        self.file = os.path.join(self.apps, "shelf", "www", "a.css")
+
+    def write(self, text):
+        with open(self.file, "w") as handle:
+            handle.write(text)
+
+    def loaded(self):
+        """The file's tag as the board has just read it; the folder is then not looked at again."""
+        self.write("a{}")
+        self.host.registry.check_interval = 0
+        etag = self.get("/shelf/a.css")[1]["etag"]
+        self.host.registry.check_interval = 3600
+        return etag
+
+    def ask(self, method, field):
+        return self.request(method, "/shelf/a.css", headers={"If-None-Match": field})
+
+    def test_a_file_that_is_gone_is_not_found_whatever_is_held(self):
+        etag = self.loaded()
+        os.remove(self.file)
+        for field in (etag, "W/" + etag, '"other", W/' + etag, "*"):
+            for method in ("GET", "HEAD"):
+                with self.subTest(field=field, method=method):
+                    self.assertEqual(self.ask(method, field)[0], 404)
+        self.assertEqual(self.get("/shelf/a.css")[0], 404)
+
+    def test_the_old_tag_does_not_confirm_a_file_that_has_changed(self):
+        for field in ("E", "W/E", '"other", W/E'):
+            for method, expected in (("GET", b"a{color:red}"), ("HEAD", b"")):
+                with self.subTest(field=field, method=method):
+                    etag = self.loaded()
+                    self.write("a{color:red}")
+                    status, headers, body = self.ask(method, field.replace("E", etag))
+                    self.assertEqual((status, body), (200, expected))
+                    self.assertNotEqual(headers["etag"], etag)
+
+    def test_a_star_is_answered_only_for_the_file_as_it_now_is(self):
+        # The folder is read again first; the star then matches what is there, under its new tag.
+        for method in ("GET", "HEAD"):
+            with self.subTest(method=method):
+                etag = self.loaded()
+                self.write("a{color:red}")
+                status, headers, body = self.ask(method, "*")
+                self.assertEqual((status, body), (304, b""))
+                self.assertNotEqual(headers["etag"], etag)
+                self.assertEqual(headers["etag"], self.get("/shelf/a.css")[1]["etag"])
