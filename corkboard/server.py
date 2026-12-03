@@ -515,7 +515,8 @@ class Handler(BaseHTTPRequestHandler):
         self._policy = reply.policy
         self.send_response(reply.status)
         self.send_header("Content-Type", reply.content_type)
-        self.send_header("Content-Length", str(len(reply.body)))
+        if reply.status != 304:  # it has no body, and a length would be read as the length of what is kept
+            self.send_header("Content-Length", str(len(reply.body)))
         self.send_header("Cache-Control", CACHE[reply.cache])
         for name, value in reply.headers:
             self.send_header(name, value)
@@ -623,6 +624,13 @@ class Handler(BaseHTTPRequestHandler):
         return backlink.link(self.headers, self.path, self.host.public_url, fallback,
                              sound=not (self.headers.defects or self._bare_cr))
 
+    def _holds(self, etag):
+        """Whether If-None-Match says the visitor already holds the file or page
+        that `etag` names: the tag is among those listed, marked weak or not,
+        or the whole field is `*`, which anything there is to be had matches."""
+        field = self.headers.get("If-None-Match", "").strip()
+        return field == "*" or etag in (part.strip().removeprefix("W/") for part in field.split(","))
+
     def _query(self):
         """Single-valued query parameters of this request."""
         try:
@@ -694,7 +702,6 @@ class Handler(BaseHTTPRequestHandler):
         cache = "private" if gated else "public"
         # A 304 carries the policy too: a browser applies its headers to the copy it kept.
         policy = SANDBOX_CSP if app.manifest["sandbox"] else CSP
-        kept = [part.strip() for part in self.headers.get("If-None-Match", "").split(",")]
         page = app.pages.get(rest or "index.html")
         if page is not None:
             # Rendered from www/x.md when the folder was loaded, with the manifest it was loaded with.
@@ -703,14 +710,14 @@ class Handler(BaseHTTPRequestHandler):
             if followed:
                 cache = "private"  # no shared cache keeps a page that says where one visitor came from
             etag = page.etag(link)
-            status, body = (304, b"") if etag in kept else (200, page.served(link))
+            status, body = (304, b"") if self._holds(etag) else (200, page.served(link))
             raise Reply(status, body, HTML, headers=[("ETag", etag)], cache=cache, policy=policy).vary("Referer")
         found = app.files.get(rest or "index.html")
         if found is None:
             raise Reply(404, NOT_FOUND, cache=cache)
         file_path, content_type, etag = found
         tag = [("ETag", etag)]
-        if etag in kept:
+        if self._holds(etag):
             raise Reply(304, b"", content_type, headers=tag, cache=cache, policy=policy)
         try:
             with open(file_path, "rb") as handle:
