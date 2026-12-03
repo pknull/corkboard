@@ -128,6 +128,17 @@ class ServedThemeFontTests(ServerCase):
             status, headers, _ = self.request("POST", path, "x")
             self.assertEqual((status, headers["allow"]), (405, "GET, HEAD"))
 
+    def test_a_range_or_conditional_request_gets_the_whole_font(self):
+        later = "Fri, 01 Jan 2100 00:00:00 GMT"
+        for name in font_files():
+            data = read("fonts", name)
+            for asked in ({"Range": "bytes=0-99"}, {"Range": "bytes=0-99", "If-Range": later},
+                          {"If-None-Match": "*"}, {"If-Modified-Since": later}):
+                status, headers, body = self.request("GET", "/_host/fonts/" + name, headers=asked)
+                self.assertEqual((status, body), (200, data), (name, asked))
+                self.assertEqual(headers["content-length"], str(len(data)), (name, asked))
+                self.assertNotIn("content-range", headers, (name, asked))
+
     def test_nothing_else_under_the_fonts_address_is_served(self):
         name = font_files()[0]
         stem = name.split(".")[0]
@@ -175,9 +186,9 @@ class FontReadTests(ServerCase):
         self.assertEqual([line for line in self.logged if line.startswith("font not served")], [])
 
 
-class SpoiltFontTests(ServerCase):
-    """A board started on a copy of the assets in which something is wrong with a
-    font. A test spoils the copy and then calls start()."""
+class CopiedAssetsCase(ServerCase):
+    """A board on a copy of the assets, which a test may change. setUp makes the
+    copy; the test calls start() when the copy is as the board should find it."""
 
     def setUp(self):
         spare = tempfile.TemporaryDirectory()
@@ -192,6 +203,27 @@ class SpoiltFontTests(ServerCase):
         patch.start()
         self.addCleanup(patch.stop)
         super().setUp()
+
+
+class ChangedThemeTests(CopiedAssetsCase):
+    def test_a_change_to_the_font_rules_or_to_the_theme_file_changes_the_served_theme(self):
+        def copied(name):
+            with open(os.path.join(self.assets, name), "rb") as handle:
+                return handle.read()
+        self.start()
+        before = self.get("/_host/theme.css")[2]
+        for name in ("fonts.css", "theme.css"):
+            with open(os.path.join(self.assets, name), "ab") as handle:
+                handle.write(b"/* a change to %s */\n" % name.encode("ascii"))
+            after = self.get("/_host/theme.css")[2]
+            self.assertNotEqual(after, before, name)
+            self.assertEqual(after, copied("fonts.css") + copied("theme.css"), name)
+            before = after
+
+
+class SpoiltFontTests(CopiedAssetsCase):
+    """A board started on a copy of the assets in which something is wrong with a
+    font. A test spoils the copy and then calls start()."""
 
     def link_in_place_of(self, name, contents):
         outside = os.path.join(self.spare, "outside")
