@@ -122,12 +122,18 @@ What follows from that:
   looking at it.
 - **The board's theme comes as a copy.** A link to `/_host/theme.css` is
   blocked like any other address, and the page shows unstyled. To look like
-  the rest of the board, write the whole of
+  the rest of the board, write the whole of the file
   [`theme.css`](../corkboard/assets/theme.css) into the page, in a `<style>`
-  element before the page's own styles. The theme loads nothing, so a copy
-  works. It is a copy: it does not follow a later change to the board's theme
-  until the page is copied into again. `check` refuses a sandboxed page that
-  links the theme and says to do this instead; `put` runs the same check.
+  element before the page's own styles. Copy the file, not what the board
+  serves at `/_host/theme.css`, which has the font rules in front of it. The
+  file loads nothing, so a copy works. It gets the colours, sizes, spacing and
+  detail, but not the board's fonts: its type is the next face of each stack
+  that the visitor's machine has (the board's own family if it is installed
+  there, otherwise a system serif, sans and mono), so lines may break in
+  other places than on the board. It is a copy: it does not follow a later
+  change to the board's theme until the page is copied into again. `check`
+  refuses a sandboxed page that links the theme and says to do this instead;
+  `put` runs the same check.
 - **A page can still save a file it makes**, such as a chart as an image.
 - **The code prompt is the board's own page.** It is shown before a sandboxed
   page is served, as for any pin behind a code.
@@ -258,18 +264,48 @@ The board serves its own theme, and a page takes it with one line in its
 ```
 
 For most pages that line is all the styling there is. The theme uses the
-Gruvbox colours, light or dark as the visitor's system asks, and system fonts
-only, so it loads nothing and fits the content policy above. The board's own
-pages (the index, the code prompt, sign-in, People) use it as well, so a pin
-that links it looks like the board around it.
+Gruvbox colours, light or dark as the visitor's system asks, and three typefaces
+that the board serves itself, so it loads nothing from anywhere else and fits
+the content policy above. The board's own pages (the index, the code prompt,
+sign-in, People) use it as well, so a pin that links it looks like the board
+around it.
 
 It styles what a page is made of: headings, paragraphs, lists, links, tables,
 code, inputs, selects, text areas and buttons, and everything the client
-script builds. A form's submit button takes the accent colour; other buttons
-are plain. A few class names are there for a pin to use: `cb-card` for a
-raised box, `cb-muted` for quieter text, `cb-primary` for a button that is the
-main action without being a submit button, and `cb-remove` for one that takes
+script builds. Links are written in the text colour with a line in the accent
+under them. A form's submit button takes the accent colour; other buttons are
+plain. A few class names are there for a pin to use: `cb-card` for a raised
+box, `cb-muted` for quieter text, `cb-primary` for a button that is the main
+action without being a submit button, and `cb-remove` for one that takes
 something away.
+
+### Type
+
+| For | Variable | Face |
+|---|---|---|
+| body text | `--cb-font-serif` | Source Serif 4, upright and italic |
+| headings, table headings, controls | `--cb-font-sans` | IBM Plex Sans |
+| code; a markdown page's date, a table's caption, the names of the client script's form fields, the link back | `--cb-font-mono` | JetBrains Mono |
+
+A markdown page's date, a caption and the form fields' names are small, spaced
+capitals, as are the index's dates and access marks. Submit buttons,
+`cb-primary`, `cb-remove`, the sign-in links and the sign-out button are set in
+spaced capitals in the sans.
+
+The body is 17px at the browser's usual setting, with a line height of 1.65.
+A heading or a control takes the sans whatever the body is set in; a pin that
+wants another face for them names it in a rule for them. A pin that wants its
+body text in the sans writes `body { font-family: var(--cb-font-sans); }`.
+
+The fonts are Latin subsets, served under `/_host/fonts/` and fetched only when
+a page needs them. Text shows at once in the next face of the variable's stack
+and changes when the font arrives (`font-display: swap`); a character the
+subset lacks comes from that next face too. Italic in the sans or mono, and bold
+italic in the serif, are made by the browser. A font's address carries a digest
+of its file and changes with the board, so do not write one into a pin: use the
+variables, or the family name. The fonts are under the SIL Open Font License
+1.1; their notice is in
+[`corkboard/assets/fonts/NOTICE`](../corkboard/assets/fonts/NOTICE).
 
 A pin's own `style.css` is for layout. Give colours, sizes and fonts through
 the theme's variables rather than as values, so that the page keeps following
@@ -279,12 +315,14 @@ the visitor's light or dark setting and any later change to the theme:
 |---|---|
 | `--cb-surface`, `--cb-surface-raised`, `--cb-field` | the page, raised boxes, the inside of inputs |
 | `--cb-text`, `--cb-muted` | text, quieter text |
-| `--cb-accent`, `--cb-on-accent` | the main action and text that stands out; text on the accent |
-| `--cb-link`, `--cb-focus` | links; the focus ring |
+| `--cb-accent`, `--cb-on-accent` | the main action, the line under a link and text that stands out (red); text on the accent |
+| `--cb-link`, `--cb-focus` | a link's text (the text colour); the focus ring (red) |
 | `--cb-danger`, `--cb-success` | problems and removals; what is done or open |
 | `--cb-border`, `--cb-control-border` | dividers; the edge of a control |
-| `--cb-font-sans`, `--cb-font-mono` | the two type families |
-| `--cb-size-sm` to `--cb-size-2xl` | type sizes, 0.875rem to 2rem |
+| `--cb-font-serif`, `--cb-font-sans`, `--cb-font-mono` | the three type families |
+| `--cb-size-sm` to `--cb-size-2xl` | type sizes, 0.875rem to 2.25rem; `--cb-size-base` is 1.0625rem |
+| `--cb-leading`, `--cb-leading-tight` | line height of text, of headings |
+| `--cb-radius` | the corners of boxes and controls |
 | `--cb-space-1` to `--cb-space-7` | spacing, 0.25rem to 3rem |
 | `--cb-measure` | the width of the page, 44rem |
 
@@ -295,7 +333,10 @@ the visitor's light or dark setting and any later change to the theme:
 
 In both schemes every text colour reaches 4.5:1 against the page and against
 a raised box, and control edges and the focus ring reach 3:1. A colour a pin
-sets itself is the pin's own to check.
+sets itself is the pin's own to check. `--cb-link` is the text colour, so a pin
+that uses it to set something apart from the text should use another variable;
+a link is told apart by its underline. `--cb-accent` and `--cb-danger` are both
+red, the same red in the light scheme, so say a problem in words as well.
 
 `check` says whether a pin takes the theme, with a line such as
 `theme: the board's, linked by 1 of 1 page(s)`. An address under `/_host/`

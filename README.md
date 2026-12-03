@@ -356,11 +356,15 @@ been run against a provider simulated in the tests, never a real one.
 
 ## The look
 
-The board serves one theme, `/_host/theme.css`: Gruvbox colours, light or
-dark as the visitor's system asks, system fonts, and base styles for headings,
-links, lists, tables, code, inputs, buttons and what the client script builds.
-It loads nothing. A pin takes it with one line in each page's `<head>`, before
-its own stylesheet:
+The board serves one theme, `/_host/theme.css`: Gruvbox colours with a red
+accent, light or dark as the visitor's system asks; a serif for text, a sans
+for headings and controls and a mono for labels and code; and base styles for
+headings, links, lists, tables, code, inputs, buttons and what the client
+script builds. It loads only the board's own fonts, from `/_host/fonts/`: Latin
+subsets of Source Serif 4, IBM Plex Sans and JetBrains Mono, about 250 KB in
+four files, each under the SIL Open Font License 1.1
+([notice](corkboard/assets/fonts/NOTICE)). A pin takes it with one line in each
+page's `<head>`, before its own stylesheet:
 
 ```html
 <link rel="stylesheet" href="/_host/theme.css">
@@ -373,8 +377,8 @@ setting. [Writing a pin](docs/writing-a-pin.md#the-look) lists them. `check`
 says how many of a pin's pages link the theme, and refuses an address under
 `/_host/` that the board does not serve, such as a misspelt theme link.
 
-The board's own pages link the theme and then `/_host/host.css`, which keeps
-only their layout. A sandboxed page cannot load the theme and carries a copy
+The board's own pages link the theme and then `/_host/host.css`, which holds
+what only they need: their layout, the index's rows and the People table. A sandboxed page cannot load the theme and carries a copy
 of it instead; see below.
 
 ## The client script
@@ -423,9 +427,10 @@ no entries. `check` lists what a page's tags ask for that will not load.
 
 That includes the board's theme: a link to it is blocked and the page shows
 unstyled. A sandboxed page that should look like the board carries a copy of
-`corkboard/assets/theme.css` in a `<style>` element instead, which works
-because the theme loads nothing. The copy does not follow later changes to the
-theme. `check` refuses a sandboxed page that links the theme and says so.
+the file `corkboard/assets/theme.css` in a `<style>` element instead, which
+works because that file loads nothing; its type falls back to the visitor's own
+fonts. The copy does not follow later changes to the theme. `check` refuses a
+sandboxed page that links the theme and says so.
 
 The page is still on the board's hostname, and what is in it is not protected
 from its own script. [Writing a pin](docs/writing-a-pin.md) says what the
