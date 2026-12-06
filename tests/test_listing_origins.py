@@ -512,8 +512,8 @@ class AllowedTests(OriginCase):
         self.assertNotIn("access-control-allow-credentials", headers)
 
 
-# The index varies by referrer. Rendered Markdown pages also vary by session cookie.
-PAGE_VARIANTS = {"/": "Referer", "/alpha/": "Referer, Cookie", "/alpha/index.html": "Referer, Cookie"}
+# With sign-in configured, the index and rendered pages vary by referrer and session.
+PAGE_VARIANTS = dict.fromkeys(("/", "/alpha/", "/alpha/index.html"), "Referer, Cookie")
 
 
 class NowhereElseTests(OriginCase):

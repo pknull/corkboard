@@ -252,6 +252,9 @@ Link to the pin's own files with relative addresses (`style.css`, not
 A page written by hand in HTML, sandboxed or not, is served untouched and gets
 none of the board's [link back](#the-link-back), because the board cannot write
 into it. If such a page should have a way back, put a link of your own in it.
+An HTML pin can also link to `/_host/signout?next=/my-pin/`. It opens a board
+page where the visitor can confirm sign-out or return to the pin. This link
+also works on sandboxed pins.
 
 ## The look
 
@@ -371,7 +374,8 @@ The board writes the whole page. The header puts a **Corkboard** link above
 the pin's title, description, and `published` date, omitting an empty description
 or date. On the right, **Sign in** lists the board's configured providers and
 returns the visitor to the pin after sign-in. A signed-in visitor sees their
-account name there. The page takes the board's theme and needs no script or inline style.
+account name and **Sign out** there, and on the board index. The page takes
+the board's theme and needs no script or inline style.
 Start the body's own headings at `##`: a `#` heading is a second top-level
 heading under the title.
 

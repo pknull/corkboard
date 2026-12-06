@@ -205,6 +205,9 @@ body > main > article > header > :last-child { margin-bottom: 0; }
 .cb-pin-summary { color: var(--cb-muted); }
 .cb-pin-account { max-inline-size: min(16rem, 34vw); text-align: end; overflow-wrap: anywhere; }
 .cb-pin-account:empty { display: none; }
+.cb-pin-account form { margin-top: var(--cb-space-1); }
+.cb-pin-account .cb-signout { font-size: var(--cb-size-sm); }
+.cb-board-masthead { margin-bottom: var(--cb-space-4); }
 .cb-pin-account summary { white-space: nowrap; }
 .cb-pin-account details { position: relative; }
 .cb-pin-providers {

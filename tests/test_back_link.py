@@ -219,6 +219,8 @@ class MastheadTests(BackCase):
         self.assertEqual(status, 200)
         self.assertIn(b"Mara &lt;Reader&gt;", body)
         self.assertNotIn(b"<summary>Sign in</summary>", body)
+        self.assertIn(b'<form method="post" action="/_host/signout">', body)
+        self.assertIn(b'type="submit" class="cb-signout">Sign out</button>', body)
         self.assertEqual(signed_in["cache-control"], "private, no-cache")
         for headers in (guest, signed_in):
             self.assertEqual(set(headers["vary"].split(", ")), {"Referer", "Cookie"})
@@ -236,6 +238,39 @@ class MastheadTests(BackCase):
         self.assertIn(b"Sign-in needed", body)
         for private_text in (b"Private title", b"Secret summary", b"Secret body"):
             self.assertNotIn(private_text, body)
+
+    def test_index_shows_the_current_account_or_signin(self):
+        _, guest, body = self.get("/")
+        self.assertIn(b'<div class="cb-pin-account"><details><summary>Sign in</summary>', body)
+        self.assertIn(b'href="/_host/login/fake?next=/"', body)
+        _, token = self.host.accounts.sign_in("fake", "1", "Mara")
+        _, signed_in, body = self.get("/", f"{signin.SESSION_COOKIE}={token}")
+        self.assertIn(b'<div class="cb-pin-account"><span class="cb-pin-name">Mara</span>', body)
+        self.assertIn(b'type="submit" class="cb-signout">Sign out</button>', body)
+        self.assertNotIn(b"<summary>Sign in</summary>", body)
+        for headers in (guest, signed_in):
+            self.assertEqual(headers["cache-control"], "no-store")
+            self.assertEqual(set(headers["vary"].split(", ")), {"Cookie", "Referer"})
+
+    def test_signout_confirmation_is_read_only_and_form_requires_same_origin(self):
+        path = "/masthead/notes/more.html"
+        _, token = self.host.accounts.sign_in("fake", "1", "Mara")
+        cookie = f"{signin.SESSION_COOKIE}={token}"
+        status, headers, body = self.get(f"/_host/signout?next={path}", cookie)
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["cache-control"], "no-store")
+        self.assertIn(f'href="{path}">Cancel</a>'.encode(), body)
+        self.assertIn(b"Mara", self.get(path, cookie)[2])
+        form = {"Cookie": cookie, "Content-Type": "application/x-www-form-urlencoded", "Origin": "null"}
+        form_body = urllib.parse.urlencode({"next": path})
+        refused = self.request("POST", "/_host/signout", form_body, {**form, "Sec-Fetch-Site": "cross-site"})
+        self.assertEqual(refused[0], 403)
+        self.assertIn(b"Mara", self.get(path, cookie)[2])
+        status, headers, _ = self.request("POST", "/_host/signout", form_body,
+                                          {**form, "Sec-Fetch-Site": "same-origin"})
+        self.assertEqual((status, headers["location"]), (303, path))
+        self.assertIn("Max-Age=0", headers["set-cookie"])
+        self.assertNotIn(b"Mara", self.get(path, cookie)[2])
 
 
 class UsableTests(BackCase):

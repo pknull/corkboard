@@ -84,7 +84,7 @@ which the board reads and does not show. Because a first line of `---` always
 opens a block, a page cannot begin with a horizontal rule written `---`; write
 `***`, or start with text. The board writes the whole page
 around the body. The header includes a [Corkboard link](#the-link-back), the pin's
-title, description and date, and account controls when the board offers sign-in.
+title, description and date, and the same sign-in and sign-out controls as the board index.
 The page uses the board's theme and needs no script or inline style.
 
 It renders paragraphs, `#` headings, emphasis, code, links, images, lists two

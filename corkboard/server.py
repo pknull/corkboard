@@ -280,16 +280,19 @@ def signin_links(next_path, providers):
                     for key, spec in sorted((providers or {}).items()))
 
 
-def pin_account(person, providers, name, rest):
+def signout_form(next_path):
+    return ('<form method="post" action="/_host/signout">'
+            f'<input type="hidden" name="next" value="{html.escape(next_path)}">'
+            '<button type="submit" class="cb-signout">Sign out</button></form>')
+
+
+def account_controls(person, providers, next_path):
     if person is not None:
-        return '<span class="cb-pin-name">' + html.escape(person["name"]) + '</span>'
+        return ('<span class="cb-pin-name">' + html.escape(person["name"]) + '</span>'
+                + signout_form(next_path))
     if not providers:
         return ""
-    # Only paths of files this pin serves reach here. Keep its front page as the fallback
-    # for nested paths longer than the sign-in flow can remember.
-    home = f"/{name}/"
-    target = signin.safe_next(home + rest)
-    links = signin_links(home if target == "/" else target, providers)
+    links = signin_links(next_path, providers)
     return ('<details><summary>Sign in</summary>'
             f'<div class="cb-pin-providers">{links}</div></details>')
 
@@ -384,8 +387,12 @@ def message_page(title, message):
 LOCKS = {"public": "", "code": " <em>access code needed</em>", "people": " <em>sign-in needed</em>"}
 
 
-def index_page(apps, admin=False, back=""):
+def index_page(apps, admin=False, back="", account=""):
     heading = f"<header>\n{back}<h1>Corkboard</h1>\n</header>" if back else "<h1>Corkboard</h1>"
+    if account:
+        heading = ('<header class="cb-pin-masthead cb-board-masthead">\n'
+                   f'<div class="cb-pin-heading">{back}<h1>Corkboard</h1></div>\n'
+                   f'<div class="cb-pin-account">{account}</div>\n</header>')
     people = '\n<p><a href="/_host/people">People: who can read which page</a></p>' if admin else ""
     if not apps:
         return page("Corkboard", heading + "\n<p>Nothing is pinned here.</p>" + people)
@@ -692,9 +699,14 @@ class Handler(BaseHTTPRequestHandler):
             self._only(method, "GET", "HEAD")
             me = self._me()
             back, _ = self._back(fallback=False)  # the index has nowhere on the board to go back to
-            raise Reply(200, index_page(self.host.registry.listed(),
-                                        admin=me is not None and self.host.is_admin(me), back=back),
-                        HTML).vary("Referer")
+            providers = self.host.providers
+            account = account_controls(me, providers, "/")
+            reply = Reply(200, index_page(self.host.registry.listed(),
+                                          admin=me is not None and self.host.is_admin(me),
+                                          back=back, account=account), HTML).vary("Referer")
+            if providers or me is not None:
+                reply.vary("Cookie")
+            raise reply
         if path.startswith("/_host/"):
             self._host_route(method, path[len("/_host/"):])
             return
@@ -730,7 +742,9 @@ class Handler(BaseHTTPRequestHandler):
             link = back.encode("utf-8")
             providers = self.host.providers
             person = self._me() if providers else None
-            account = pin_account(person, providers, name, rest).encode("utf-8")
+            home = f"/{name}/"
+            target = signin.safe_next(home + rest)
+            account = account_controls(person, providers, target if target != "/" else home).encode("utf-8")
             if followed or person is not None:
                 cache = "private"
             etag = page.etag(link, account)
@@ -935,18 +949,31 @@ class Handler(BaseHTTPRequestHandler):
             self._only(method, "POST")
             if not self._from_this_site():
                 raise json_reply(403, {"error": "That request did not come from this site."})
-            me = self._me()
-            for token in gate.cookie_values(self.headers.get_all("Cookie") or [], signin.SESSION_COOKIE)[:2]:
-                self.host.accounts.sign_out(token)
-            reply = json_reply(200, {"signed_out": True}).with_header(
-                "Set-Cookie", signin.cookie(signin.SESSION_COOKIE, "", 0, "/", self.host.secure_cookies))
-            # Signing out also takes back, on this browser, the code's cookie
-            # for each pin this person is on the list of: at a shared computer
-            # the next person does not inherit the page.
-            for pin in (self.host.accounts.reads_of(me["id"]) if me else []):
-                reply.with_header("Set-Cookie", signin.cookie(
-                    gate.cookie_name(pin), "", 0, f"/{pin}/", self.host.secure_cookies))
-            raise reply
+            raise self._logout(json_reply(200, {"signed_out": True}))
+        if rest == "signout":
+            self._only(method, "GET", "HEAD", "POST")
+            if method != "POST":
+                next_path = signin.safe_next(self._query().get("next"))
+                if self._me() is None:
+                    raise Reply(200, message_page("Signed out", "You are signed out of Corkboard."), HTML)
+                body = ('<h1>Sign out of Corkboard?</h1>' + signout_form(next_path)
+                        + f'<p><a href="{html.escape(next_path)}">Cancel</a></p>')
+                raise Reply(200, page("Sign out", body), HTML)
+            if not self._form_from_this_host():
+                raise Reply(403, "That request did not come from this site.\n")
+            next_path = signin.safe_next(self._form_value("next"))
+            raise self._logout(Reply(303, "", headers=[("Location", next_path)]))
+
+    def _logout(self, reply):
+        me = self._me()
+        for token in gate.cookie_values(self.headers.get_all("Cookie") or [], signin.SESSION_COOKIE)[:2]:
+            self.host.accounts.sign_out(token)
+        reply.with_header("Set-Cookie", signin.cookie(signin.SESSION_COOKIE, "", 0, "/", self.host.secure_cookies))
+        # Clear access-code cookies too, so the next person at this browser does not inherit them.
+        for pin in (self.host.accounts.reads_of(me["id"]) if me else []):
+            reply.with_header("Set-Cookie", signin.cookie(
+                gate.cookie_name(pin), "", 0, f"/{pin}/", self.host.secure_cookies))
+        return reply
 
     def _enter(self, method, name):
         app = self.host.registry.get(name)
