@@ -21,13 +21,14 @@ from tests.test_server import ServerCase
 PAGE, INDEX = "/post/", "/"
 BOTH = (PAGE, INDEX)
 CODE = "dice-and-tea"
-HOME = b'<nav class="cb-back"><a href="/">Back to the board</a></nav>\n'
+BOARD_LINK = b'<a href="/" class="cb-pin-board">Corkboard</a>'
 OTHER = "https://other.example.org/"
 BODY = "# Legacy\n\nThe *first* post.\n"
 # What the board's own frame adds to the elements and attributes a rendered body may hold.
 FRAME = {"html": {"lang"}, "head": set(), "meta": {"charset", "name", "content"}, "title": set(),
-         "link": {"rel", "href"}, "body": set(), "main": set(), "article": set(), "header": set(),
-         "time": {"datetime"}, "nav": {"class"}, "p": {"class"}, "a": {"href", "title", "rel"},
+         "link": {"rel", "href"}, "body": set(), "main": set(), "article": set(), "header": {"class"},
+         "time": {"datetime"}, "nav": {"class"}, "p": {"class"}, "a": {"href", "title", "rel", "class"},
+         "div": {"class"},
          "ul": {"class"}, "span": set()}
 
 # Each is a value of one Referer header, as bytes on the wire. Every one is refused.
@@ -133,7 +134,7 @@ class BackCase(ServerCase):
         _, plain, wanted = self.fetch(path)
         self.assertEqual(status, 200)
         self.assertEqual(body, wanted)
-        self.assertEqual(self.link_of(body), HOME if path == PAGE else None)
+        self.assertIsNone(self.link_of(body))
         self.assertEqual(headers["vary"], "Referer")
         self.assertEqual(headers["cache-control"], "no-cache" if path == PAGE else "no-store")
         for reply in (headers, plain):
@@ -144,9 +145,10 @@ class BackCase(ServerCase):
 class PlaceTests(BackCase):
     def test_the_page_has_the_link_at_the_top_of_its_header_and_none_at_the_bottom(self):
         body = self.fetch(PAGE)[2]
-        self.assertIn(b"<article>\n<header>\n" + HOME + b"<h1>Legacy &amp; lore</h1>", body)
+        self.assertIn(b'<header class="cb-pin-masthead">\n<div class="cb-pin-heading">\n'
+                      + BOARD_LINK + b"\n<h1>Legacy &amp; lore</h1>", body)
         self.assertNotIn(b"<footer", body)
-        self.assertEqual(body.count(b"Back to the board"), 1)
+        self.assertEqual(body.count(BOARD_LINK), 1)
         self.assertTrue(body.endswith(b"</article>\n</main>\n</body>\n</html>\n"))
 
     def test_the_index_has_it_above_its_heading(self):
@@ -185,6 +187,55 @@ class PlaceTests(BackCase):
                 self.assertEqual(doctype, "<!doctype html>")
                 with mock.patch.dict(ALLOWED_ELEMENTS, FRAME):
                     self.assertEqual(outside_the_allowed(rest), [])
+
+
+class MastheadTests(BackCase):
+    def setUp(self):
+        super().setUp()
+        self.host.accounts = Accounts(os.path.join(self.data, "host.db"))
+        self.host.providers = {"fake": {"name": "fake", "label": "Fake sign-in"}}
+        write_app(self.apps, "masthead", {"title": "Field & notes", "description": "Summary <one>",
+                                         "published": "2026-08-09"},
+                  {"index.md": "Home.", "notes/more.md": "More."})
+
+    def test_board_title_summary_and_signin_are_in_header_order(self):
+        _, _, body = self.fetch("/masthead/notes/more.html?discard=1", OTHER)
+        header = body.partition(b'<header class="cb-pin-masthead">')[2].partition(b"</header>")[0]
+        items = (b'<a href="/" class="cb-pin-board">Corkboard</a>', b"<h1>Field &amp; notes</h1>",
+                 b"Summary &lt;one&gt;", b'<time datetime="2026-08-09">', b"<summary>Sign in</summary>",
+                 b'href="/_host/login/fake?next=/masthead/notes/more.html"')
+        positions = [header.index(item) for item in items]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn(back(OTHER, "Back to other.example.org"), header)
+        self.assertNotIn(b"discard=1", header)
+
+    def test_signed_in_header_is_private_and_cannot_validate_for_a_guest(self):
+        path = "/masthead/"
+        _, guest, body = self.fetch(path)
+        self.assertIn(b"<summary>Sign in</summary>", body)
+        _, token = self.host.accounts.sign_in("fake", "1", "Mara <Reader>")
+        cookie = f"{signin.SESSION_COOKIE}={token}"
+        status, signed_in, body = self.fetch(path, headers={"Cookie": cookie, "If-None-Match": guest["etag"]})
+        self.assertEqual(status, 200)
+        self.assertIn(b"Mara &lt;Reader&gt;", body)
+        self.assertNotIn(b"<summary>Sign in</summary>", body)
+        self.assertEqual(signed_in["cache-control"], "private, no-cache")
+        for headers in (guest, signed_in):
+            self.assertEqual(set(headers["vary"].split(", ")), {"Referer", "Cookie"})
+        status, headers, body = self.fetch(path, headers={"Cookie": cookie, "If-None-Match": signed_in["etag"]})
+        self.assertEqual((status, body), (304, b""))
+        self.assertEqual(headers["vary"], signed_in["vary"])
+        status, _, body = self.fetch(path, headers={"If-None-Match": signed_in["etag"]})
+        self.assertEqual(status, 200)
+        self.assertNotIn(b"Mara", body)
+
+    def test_pin_summary_stays_behind_the_access_gate(self):
+        write_app(self.apps, "named", {"title": "Private title", "description": "Secret summary", "read": "people"},
+                  {"index.md": "Secret body."})
+        _, _, body = self.fetch("/named/")
+        self.assertIn(b"Sign-in needed", body)
+        for private_text in (b"Private title", b"Secret summary", b"Secret body"):
+            self.assertNotIn(private_text, body)
 
 
 class UsableTests(BackCase):
@@ -235,7 +286,8 @@ class UsableTests(BackCase):
 
     def test_a_page_asked_for_with_a_query_is_itself_with_that_query(self):
         got = self.fetch("/post/?v=2", f"{self.here}/post/?v=2")
-        self.assertEqual(self.link_of(got[2]), HOME)
+        self.assertIsNone(self.link_of(got[2]))
+        self.assertIn(BOARD_LINK, got[2])
         got = self.fetch("/post/?v=2", f"{self.here}/post/")
         self.assertEqual(self.link_of(got[2]), back(f"{self.here}/post/", "Back", rel=False))
 
@@ -243,7 +295,8 @@ class UsableTests(BackCase):
         for path in BOTH:
             status, headers, body = self.fetch(path)
             self.assertEqual(status, 200)
-            self.assertEqual(self.link_of(body), HOME if path == PAGE else None)
+            self.assertIsNone(self.link_of(body))
+            self.assertEqual(BOARD_LINK in body, path == PAGE)
             self.assertEqual(headers["vary"], "Referer")
             self.assertEqual(headers["cache-control"], "no-cache" if path == PAGE else "no-store")
 
@@ -437,7 +490,8 @@ class HostHeaderTests(BackCase):
                 status, _, body = self.wire(f"GET {PAGE} HTTP/1.1\r\nHost: {host}\r\n"
                                             f"Referer: {referer}\r\n\r\n".encode())
                 self.assertEqual(status, 200)
-                self.assertEqual(self.link_of(body), HOME)
+                self.assertIsNone(self.link_of(body))
+                self.assertIn(BOARD_LINK, body)
 
 
 class RefusedTests(BackCase):
@@ -498,7 +552,8 @@ class CacheTests(BackCase):
         for referer, held in ((None, linked), (OTHER, plain), ("https://third.example.org/", linked)):
             status, _, body = self.fetch(PAGE, referer, {"If-None-Match": held["etag"]})
             self.assertEqual(status, 200, referer)
-            self.assertIsNotNone(self.link_of(body))
+            self.assertIn(BOARD_LINK, body)
+            self.assertEqual(self.link_of(body) is not None, referer is not None)
 
     def test_the_page_is_rendered_once_per_change_whatever_the_referer(self):
         referers = (OTHER, "https://third.example.org/", None)
@@ -506,7 +561,7 @@ class CacheTests(BackCase):
             self.fetch(PAGE)
             self.assertEqual(render.call_count, 2)  # the pin's two pages, index.md and more.md, once each
             for referer in referers:
-                self.assertIn(b'class="cb-back"', self.fetch(PAGE, referer)[2])
+                self.assertIn(BOARD_LINK, self.fetch(PAGE, referer)[2])
             self.assertEqual(render.call_count, 2)
             write_app(self.apps, "post", {"title": "Legacy & lore", "listed": True},
                       {"index.md": "Changed, and longer than it was.\n"})
@@ -573,9 +628,10 @@ class NothingNewTests(BackCase):
         status, headers, body = self.fetch("/coded/", OTHER, {"Cookie": cookie})
         self.assertEqual(self.link_of(body), back(OTHER, "Back to other.example.org"))
         self.assertEqual(headers["cache-control"], "private, no-cache")
-        self.assertEqual(headers["vary"], "Referer")
+        self.assertEqual(headers["vary"], "Referer, Cookie")
         status, headers, body = self.fetch("/coded/", None, {"Cookie": cookie})
-        self.assertEqual(self.link_of(body), HOME)
+        self.assertIsNone(self.link_of(body))
+        self.assertIn(BOARD_LINK, body)
         self.assertEqual(headers["cache-control"], "private, no-cache")
 
     def test_the_sign_in_and_no_access_pages_show_no_link(self):

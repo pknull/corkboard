@@ -135,6 +135,26 @@ class PublicTests(ServerCase):
         self.assertEqual(status, 503)
         self.assertNotIn(b"json", body.lower())
 
+    def test_pin_gates_offer_a_return_to_the_board(self):
+        write_app(self.apps, "coded", {"title": "Coded", "read": "code", "code": CODE})
+        write_app(self.apps, "named", {"title": "Named", "read": "people"})
+        for path, prompt in (("/coded/", b"Access code needed"), ("/named/", b"Sign-in needed")):
+            status, _, body = self.get(path)
+            self.assertEqual(status, 200)
+            self.assertIn(prompt, body)
+            self.assertIn(b'<a href="/">Back to the board</a>', body)
+
+    def test_browser_navigation_to_missing_pin_or_page_offers_a_return(self):
+        for path in ("/nope/", "/shelf/missing.html"):
+            status, headers, body = self.request("GET", path, headers={"Sec-Fetch-Mode": "navigate"})
+            self.assertEqual(status, 404)
+            self.assertTrue(headers["content-type"].startswith("text/html"))
+            self.assertEqual(headers["cache-control"], "no-store")
+            self.assertIn(b'<a href="/">Back to the board</a>', body)
+            status, headers, body = self.get(path)
+            self.assertEqual((status, body), (404, b"Not found.\n"))
+            self.assertNotIn("vary", headers)
+
     def test_methods(self):
         self.assertEqual(self.request("POST", "/shelf/", "x")[0], 405)
         self.assertEqual(self.request("PUT", "/shelf/index.html", "x")[0], 405)

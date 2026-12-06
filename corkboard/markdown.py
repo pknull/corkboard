@@ -166,17 +166,22 @@ DOCUMENT = """<!doctype html>
 <body>
 <main>
 <article>
-<header>
-<h1>{title}</h1>{date}
+<header class="cb-pin-masthead">
+<div class="cb-pin-heading">
+<a href="/" class="cb-pin-board">Corkboard</a>
+<h1>{title}</h1>{summary}{date}
+</div>
+<div class="cb-pin-account"></div>
 </header>
 {body}</article>
 </main>
 </body>
 </html>
 """
-# The server writes the link back, chosen for each request, just after the first of these. The page's
-# title comes before it, escaped, so the first is the board's own.
-LINK_AFTER = "<header>\n"
+# The server writes the optional return link after the board link, and the account controls in
+# their own slot. These markers occur in the host's template before any rendered body.
+LINK_AFTER = '<a href="/" class="cb-pin-board">Corkboard</a>\n'
+ACCOUNT_AFTER = '<div class="cb-pin-account">'
 
 
 class Unrenderable(ValueError):
@@ -236,13 +241,12 @@ def _quote(text, limit=40):
     return repr(text if len(text) <= limit else text[:limit] + "...")
 
 
-def document(title, published, body):
-    """The complete page, but for the link back that each reply adds after
-    LINK_AFTER: the pin's title, its date when it has one, and the body. It
-    links the board's theme and nothing else."""
+def document(title, published, body, description=""):
+    """The complete page apart from request-specific header content."""
+    summary = f'\n<p class="cb-pin-summary">{escape(description)}</p>' if description else ""
     date = (f'\n<p class="cb-muted"><time datetime="{_attribute(published)}">{escape(published)}</time></p>'
             if published else "")
-    return DOCUMENT.format(title=escape(title), date=date, body=body)
+    return DOCUMENT.format(title=escape(title), summary=summary, date=date, body=body)
 
 
 def address(raw, image=False, page="index.md"):

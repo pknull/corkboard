@@ -83,8 +83,9 @@ frontmatter: a first line of `---`, `key: value` lines, and a closing `---`,
 which the board reads and does not show. Because a first line of `---` always
 opens a block, a page cannot begin with a horizontal rule written `---`; write
 `***`, or start with text. The board writes the whole page
-around the body: a [link back](#the-link-back) at the top, the title, the date,
-and the theme, with no script and no inline style.
+around the body. The header includes a [Corkboard link](#the-link-back), the pin's
+title, description and date, and account controls when the board offers sign-in.
+The page uses the board's theme and needs no script or inline style.
 
 It renders paragraphs, `#` headings, emphasis, code, links, images, lists two
 deep, blockquotes three deep, fenced code, rules, hard breaks, backslash
@@ -128,9 +129,8 @@ all. A malformed frontmatter block stops the pin loading, checked or not.
 
 A page renders when the board loads its pin, once per change, not per request,
 behind the pin's own gate. A page is at most 256 KiB as written and 2 MiB as
-rendered, whole, a pin's pages together 1 MiB and 4 MiB. The [link
-back](#the-link-back) is added to each reply on top of that and is at most
-10,033 bytes, so a page as served is at most 2,107,185 bytes. The renderer
+rendered, whole, a pin's pages together 1 MiB and 4 MiB. Each reply adds any
+referrer link (at most 10,033 bytes) and account controls to the stored page. The renderer
 limits the work it does on a page, and its tests time pages built to be slow
 against a fixed bound; it makes no promise about time. A sandboxed pin's
 markdown is not rendered. The full list, and what each refusal looks like, is in
@@ -138,16 +138,14 @@ markdown is not rendered. The full list, and what each refusal looks like, is in
 
 ## The link back
 
-A rendered markdown page and the index have a link at the top right that takes
-a visitor back to the page that referred them, chosen for each request from its
-`Referer`: "Back to `<host>`" for another site, "Back" for another page of this
-board. With no usable referrer a markdown page links to the index ("Back to the
-board") and the index shows nothing. There is no setting for it. Browsers by
+A rendered Markdown page always links to the board index. It and the index
+can also show a contextual return link from the request's `Referer`: "Back to
+`<host>`" for another site or "Back" for another page of this board. Browsers by
 default send another site only its origin, so a visitor from elsewhere usually
 returns to that site's front page; and the board's own `Referrer-Policy:
 no-referrer` means that moving between its own pages sends nothing. The page is
-still rendered once per change. Hand-written HTML pins are served untouched and
-get no link. The rules, the headers it sets and the cases where the referrer is
+still rendered once per change. Hand-written HTML pins supply their own
+navigation. The rules, the headers it sets and the cases where the referrer is
 lost are in [Writing a pin](docs/writing-a-pin.md#the-link-back).
 
 ## The listing of pins

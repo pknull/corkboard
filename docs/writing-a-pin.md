@@ -367,17 +367,18 @@ The page's title, description and date come from `app.json` and from nowhere
 else. Other facts about the page, such as its kind or its tags, go in
 [frontmatter](#frontmatter), which the board reads and does not show.
 
-The board writes the whole page: a [link back](#the-link-back) at the top
-right, the pin's title as its heading, the `published` date under it when there
-is one, and the rendered body. It links the board's theme and nothing else, and
-has no script and no inline style, so it fits the content policy unchanged.
+The board writes the whole page. The header puts a **Corkboard** link above
+the pin's title, description, and `published` date, omitting an empty description
+or date. On the right, **Sign in** lists the board's configured providers and
+returns the visitor to the pin after sign-in. A signed-in visitor sees their
+account name there. The page takes the board's theme and needs no script or inline style.
 Start the body's own headings at `##`: a `#` heading is a second top-level
 heading under the title.
 
 It is rendered when the board loads the pin, which it does on the first
 request after the folder changes, and kept with the pin until the next change;
-it is not rendered on every request (each reply only puts its link back into
-the kept page). Who may read it is the pin's own rule,
+each reply adds the account controls and optional referrer link to the kept page.
+Who may read it is the pin's own rule,
 as for its files: a page behind a code or a list of people is no more
 reachable rendered than the files beside it.
 
@@ -386,15 +387,16 @@ holding a `.md` file.
 
 ### The link back
 
-Every rendered markdown page, and the board's index, has a link at the top
-right that takes the visitor back where they came from. Nothing configures it:
-it follows the request's `Referer` header.
+The **Corkboard** link on every rendered Markdown page always opens the index.
+The header can also offer a return to the referring page. The index offers
+the same return link when it has a referrer. The request's `Referer` header
+determines its destination.
 
 | The request's `Referer` | On a markdown page | On the index |
 |---|---|---|
 | a page of another site | "Back to" and that site's host, to that address | the same |
 | another page of this board | "Back", to that address | the same |
-| none, or one that is not followed | "Back to the board", to the index | no link |
+| none, or one that is not followed | Corkboard link only | no link |
 
 "This board" is the host's `public_url`, or, when it has none, the name the
 request was made to.
@@ -410,18 +412,18 @@ for it, for example with this on its link:
 ```
 
 A site that sends no referrer at all (`rel="noreferrer"`, or a
-`Referrer-Policy` of `no-referrer`) gets no link back, and in these cases the
+`Referrer-Policy` of `no-referrer`) gets no contextual return link, and in these cases the
 board itself leaves the browser nothing to send:
 
 - **Moving between pages of the board.** The board's own replies carry
   `Referrer-Policy: no-referrer`, so a pin opened from the index or from
-  another pin shows "Back to the board", and the index shows no link. "Back"
+  another pin shows the **Corkboard** link, and the index shows no link. "Back"
   appears only when a page asks the browser to send the address, such as a
   link in a hand-written HTML pin with `referrerpolicy="same-origin"`.
 - **A link without the trailing slash.** `/post` redirects to `/post/`, and the
   redirect drops the referrer. Link to `/post/`.
-- **Entering a code or signing in.** The prompt shows no link, and the page
-  reached through it has "Back to the board". A later visit from the other
+- **Entering a code or signing in.** The prompt links to the board, and the
+  rendered pin keeps its **Corkboard** link. A later visit from the other
   site, by a browser that may already read the page, is followed as usual.
 
 The header is a stranger's text, so it is followed only when there is exactly
@@ -702,11 +704,10 @@ policy loads images only from the board: put the file in the pin.
 
 ### Limits
 
-A page is at most 256 KiB as written and 2 MiB as served, which counts the
-whole page: the rendered body and the title and date the board writes around
-it. The link back that a reply adds, about 10 KB at the very most, is not
-counted. A pin's markdown pages together are at most 1 MiB as written and
-4 MiB as served. A page over its limit, or not UTF-8, is not rendered, and
+A page is at most 256 KiB as written and 2 MiB as stored after rendering,
+including the header the board writes. The referrer link and account controls
+are added to the response. A pin's markdown pages together are at most 1 MiB as written and
+4 MiB after rendering. A page over its limit, or not UTF-8, is not rendered, and
 `check` refuses it. Containers nest as said above and emphasis 16 deep; deeper
 emphasis shows its asterisks. Where a page's links and emphasis would take
 unusual work to read, the rest of that paragraph shows as written and `check`

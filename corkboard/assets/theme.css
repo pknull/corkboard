@@ -187,6 +187,42 @@ details > summary { font-family: var(--cb-font-sans); cursor: pointer; }
 }
 body > main > article > header > :last-child { margin-bottom: 0; }
 
+.cb-pin-masthead {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--cb-space-3) var(--cb-space-4);
+}
+.cb-pin-heading { min-width: 0; overflow-wrap: anywhere; }
+.cb-pin-heading h1 { margin: var(--cb-space-1) 0 0; }
+.cb-pin-heading p { margin: var(--cb-space-2) 0 0; }
+.cb-pin-board {
+  font: 500 var(--cb-size-sm) var(--cb-font-mono);
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+.cb-pin-heading .cb-back { display: inline; margin-inline-start: var(--cb-space-2); }
+.cb-pin-summary { color: var(--cb-muted); }
+.cb-pin-account { max-inline-size: min(16rem, 34vw); text-align: end; overflow-wrap: anywhere; }
+.cb-pin-account:empty { display: none; }
+.cb-pin-account summary { white-space: nowrap; }
+.cb-pin-account details { position: relative; }
+.cb-pin-providers {
+  position: absolute;
+  z-index: 1;
+  inset-inline-end: 0;
+  width: max-content;
+  max-width: 65vw;
+  margin-top: var(--cb-space-2);
+  padding: var(--cb-space-2);
+  border: 1px solid var(--cb-control-border);
+  border-radius: var(--cb-radius);
+  background: var(--cb-surface-raised);
+  display: grid;
+  gap: var(--cb-space-1);
+}
+.cb-pin-providers .cb-provider { margin: 0; text-align: start; }
+
 /* Small labels: a page's date, a table's caption, the name of a form's field. */
 :where(body > main > article > header) time, caption, .cb-field > label {
   font-family: var(--cb-font-mono);

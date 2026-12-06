@@ -112,6 +112,7 @@ PROMPT = """<h1>Access code needed</h1>
 <input id="code" name="code" type="password" autocomplete="off" required autofocus>
 <button type="submit">Enter</button>
 </form>{signin}"""
+BOARD_RETURN = '\n<p><a href="/">Back to the board</a></p>'
 
 
 class Reply(Exception):
@@ -279,26 +280,41 @@ def signin_links(next_path, providers):
                     for key, spec in sorted((providers or {}).items()))
 
 
+def pin_account(person, providers, name, rest):
+    if person is not None:
+        return '<span class="cb-pin-name">' + html.escape(person["name"]) + '</span>'
+    if not providers:
+        return ""
+    # Only paths of files this pin serves reach here. Keep its front page as the fallback
+    # for nested paths longer than the sign-in flow can remember.
+    home = f"/{name}/"
+    target = signin.safe_next(home + rest)
+    links = signin_links(home if target == "/" else target, providers)
+    return ('<details><summary>Sign in</summary>'
+            f'<div class="cb-pin-providers">{links}</div></details>')
+
+
 def prompt_page(name, message="", providers=None):
     if message:
         message = f'<p class="problem">{html.escape(message)}</p>\n'
     links = signin_links(f"/{name}/", providers)
     signin_line = f'\n<p class="or">Entered it before, or were given access? Sign in: {links}</p>' if links else ""
-    return page("Access code needed", PROMPT.format(name=name, message=message, signin=signin_line))
+    return page("Access code needed", PROMPT.format(name=name, message=message, signin=signin_line)
+                + BOARD_RETURN)
 
 
 def signin_page(next_path, providers):
     links = signin_links(next_path, providers)
     how = f"<p>Sign in: {links}</p>" if links else "<p>This board has no sign-in set up.</p>"
     return page("Sign-in needed", "<h1>Sign in to see this page</h1>\n"
-                "<p>It is shared with named people only.</p>\n" + how)
+                "<p>It is shared with named people only.</p>\n" + how + BOARD_RETURN)
 
 
 def no_access_page(person):
     return page("No access yet", "<h1>You do not have access to this page yet</h1>\n"
                 f"<p>You are signed in as {html.escape(person['name'])}. Whoever shared this page with "
                 "you can now give that account access; then load the page again.</p>\n"
-                '<p><a href="/">Back to the board</a></p>')
+                + BOARD_RETURN)
 
 
 def people_page(people, pins, gone, readers, writers, providers, capped):
@@ -361,8 +377,8 @@ def people_page(people, pins, gone, readers, writers, providers, capped):
 
 
 def message_page(title, message):
-    return page(title, f'<h1>{html.escape(title)}</h1>\n<p>{html.escape(message)}</p>\n'
-                       '<p><a href="/">Back to the board</a></p>')
+    return page(title, f'<h1>{html.escape(title)}</h1>\n<p>{html.escape(message)}</p>'
+                + BOARD_RETURN)
 
 
 LOCKS = {"public": "", "code": " <em>access code needed</em>", "people": " <em>sign-in needed</em>"}
@@ -622,6 +638,12 @@ class Handler(BaseHTTPRequestHandler):
         return backlink.link(self.headers, self.path, self.host.public_url, fallback,
                              sound=not (self.headers.defects or self._bare_cr))
 
+    def _page_not_found(self, cache="none"):
+        if self.headers.get("Sec-Fetch-Mode") == "navigate":
+            body = message_page("Not found", "This page could not be found.")
+            return Reply(404, body, HTML)
+        return Reply(404, NOT_FOUND, cache=cache)
+
     def _holds(self, etag):
         """Whether If-None-Match says the visitor already holds the file or page
         that `etag` names: the tag is among those listed, marked weak or not,
@@ -647,7 +669,7 @@ class Handler(BaseHTTPRequestHandler):
         self.server.done_reading(self.connection)
         try:
             self._route(method, path)
-            reply = Reply(404, NOT_FOUND)
+            reply = self._page_not_found() if method in ("GET", "HEAD") else Reply(404, NOT_FOUND)
         except Reply as answer:
             reply = answer
             reply.__traceback__ = None  # or the frames that built a large reply stay alive
@@ -704,16 +726,22 @@ class Handler(BaseHTTPRequestHandler):
         page = app.pages.get(rest or "index.html")
         if page is not None:
             # Rendered from www/x.md when the folder was loaded, with the manifest it was loaded with.
-            back, followed = self._back(fallback=True)
+            back, followed = self._back(fallback=False)
             link = back.encode("utf-8")
-            if followed:
-                cache = "private"  # no shared cache keeps a page that says where one visitor came from
-            etag = page.etag(link)
-            status, body = (304, b"") if self._holds(etag) else (200, page.served(link))
-            raise Reply(status, body, HTML, headers=[("ETag", etag)], cache=cache, policy=policy).vary("Referer")
+            providers = self.host.providers
+            person = self._me() if providers else None
+            account = pin_account(person, providers, name, rest).encode("utf-8")
+            if followed or person is not None:
+                cache = "private"
+            etag = page.etag(link, account)
+            status, body = (304, b"") if self._holds(etag) else (200, page.served(link, account))
+            reply = Reply(status, body, HTML, headers=[("ETag", etag)], cache=cache, policy=policy).vary("Referer")
+            if providers:
+                reply.vary("Cookie")
+            raise reply
         found = app.files.get(rest or "index.html")
         if found is None:
-            raise Reply(404, NOT_FOUND, cache=cache)
+            raise self._page_not_found(cache)
         file_path, content_type, etag = found
         tag = [("ETag", etag)]
         try:
@@ -723,7 +751,7 @@ class Handler(BaseHTTPRequestHandler):
                 held = current == etag and self._holds(etag)
                 body = b"" if held else handle.read()
         except OSError:
-            raise Reply(404, NOT_FOUND, cache=cache) from None
+            raise self._page_not_found(cache) from None
         if current != etag:
             # The file changed after the folder was loaded, so these bytes may
             # belong to another manifest: an ordinary pin replaced by a page

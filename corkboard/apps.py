@@ -26,9 +26,8 @@ the pin.
 A markdown page, www/x.md, is rendered when its folder is loaded and kept with
 the app as the complete page www/x.html would have been: the registry already
 loads a folder once per change, so a page is rendered once per change and not
-on every request. The one thing a reply adds is the link back at the top of the
-page, which depends on who is asking (backlink.py): it is put into the kept
-bytes at a place found when the page was rendered. The .md file itself is never
+on every request. A reply adds the optional referrer link and account controls
+at offsets found when the page was rendered. The .md file itself is never
 among the files served. Pages render one at a time across the board, so their
 memory does not add up.
 """
@@ -99,30 +98,30 @@ class App:
 
 
 class Page:
-    """A markdown page as the board keeps it, without its link back, and what
-    check says of it."""
+    """A stored Markdown page without visitor-specific header content."""
 
-    __slots__ = ("source", "body", "digest", "slot", "findings", "counts", "images", "fields")
+    __slots__ = ("source", "body", "digest", "link_slot", "account_slot", "findings", "counts", "images", "fields")
 
     def __init__(self, source, body, rendered):
         self.source = source
         self.body = body
         self.digest = hashlib.sha256(body).hexdigest()[:20]
-        after = markdown.LINK_AFTER.encode("utf-8")
-        self.slot = body.index(after) + len(after)
+        link = markdown.LINK_AFTER.encode("utf-8")
+        account = markdown.ACCOUNT_AFTER.encode("utf-8")
+        self.link_slot = body.index(link) + len(link)
+        self.account_slot = body.index(account, self.link_slot) + len(account)
         self.findings = rendered.findings
         self.counts = rendered.counts
         self.images = rendered.images
         self.fields = rendered.fields
 
-    def etag(self, link):
-        """The ETag of the page served with this link (bytes): another link is
-        another tag, so a copy made for one Referer is never confirmed to a
-        request with another."""
-        return '"md-%s-%s"' % (self.digest, hashlib.sha256(link).hexdigest()[:20])
+    def etag(self, link, account):
+        """Distinguish variants by both parts of the request-specific header."""
+        return '"md-%s-%s"' % (self.digest, hashlib.sha256(link + b"\0" + account).hexdigest()[:20])
 
-    def served(self, link):
-        return b"".join((self.body[:self.slot], link, self.body[self.slot:]))
+    def served(self, link, account):
+        return b"".join((self.body[:self.link_slot], link, self.body[self.link_slot:self.account_slot],
+                         account, self.body[self.account_slot:]))
 
 
 class _NotLoaded(Exception):
@@ -256,7 +255,8 @@ def _render_pages(manifest, sources, files, log, name):
         except markdown.Unrenderable as problem:
             unrendered.append((rel, str(problem)))
             continue
-        body = markdown.document(manifest["title"], manifest["published"], rendered.html).encode("utf-8")
+        body = markdown.document(manifest["title"], manifest["published"], rendered.html,
+                                 description=manifest["description"]).encode("utf-8")
         if len(body) > markdown.MAX_OUTPUT_BYTES:
             # The limit is on the whole page kept, not only on the body the renderer made. The link each
             # reply adds, about 10 KB at the very most, is not counted.

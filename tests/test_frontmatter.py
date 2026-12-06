@@ -362,18 +362,11 @@ class LoadedTests(TempDirCase):
         self.assertNotIn("<hr", page)
         self.assertIn("<h1>Legacy</h1>", page)
 
-    def test_a_page_with_no_frontmatter_is_served_exactly_as_it_was_before(self):
+    def test_a_page_with_no_frontmatter_preserves_the_rendered_article_body(self):
         app = self.load("# Legacy\n\nThe *first* post.\n\n---\n\nAfter a rule.\n")
-        # the page as the board kept it at d853609, before frontmatter, written out, less the link
-        # at the bottom that it has since lost
-        before = ('<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
-                  '<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>Legacy</title>\n'
-                  '<link rel="stylesheet" href="/_host/theme.css">\n</head>\n<body>\n<main>\n<article>\n<header>\n'
-                  '<h1>Legacy</h1>\n<p class="cb-muted"><time datetime="2026-08-09">2026-08-09</time></p>\n'
-                  '</header>\n<h1>Legacy</h1>\n<p>The <em>first</em> post.</p>\n<hr>\n<p>After a rule.</p>\n'
-                  '</article>\n</main>\n'
-                  '</body>\n</html>\n')
-        self.assertEqual(app.pages["index.html"].body.decode("utf-8"), before)
+        body = app.pages["index.html"].body.decode("utf-8").partition("</header>\n")[2]
+        self.assertEqual(body, "<h1>Legacy</h1>\n<p>The <em>first</em> post.</p>\n<hr>\n"
+                               "<p>After a rule.</p>\n</article>\n</main>\n</body>\n</html>\n")
         self.assertEqual(app.pages["index.html"].fields, ())
 
     def test_a_page_with_a_good_block_is_served_as_the_same_page_without_it(self):
