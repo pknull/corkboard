@@ -40,6 +40,7 @@ from . import backlink
 from . import db
 from . import gate
 from . import manifest as manifest_module
+from . import masthead
 from . import signin
 from .accounts import Accounts
 from .apps import Registry, tag as file_tag
@@ -645,6 +646,19 @@ class Handler(BaseHTTPRequestHandler):
         return backlink.link(self.headers, self.path, self.host.public_url, fallback,
                              sound=not (self.headers.defects or self._bare_cr))
 
+    def _pin_context(self, next_path, cache):
+        back, followed = self._back(fallback=False)
+        providers = self.host.providers
+        person = self._me() if providers else None
+        account = account_controls(person, providers, next_path)
+        return back, account, "private" if followed or person is not None else cache
+
+    def _vary_pin_header(self, reply):
+        reply.vary("Referer")
+        if self.host.providers:
+            reply.vary("Cookie")
+        return reply
+
     def _page_not_found(self, cache="none"):
         if self.headers.get("Sec-Fetch-Mode") == "navigate":
             body = message_page("Not found", "This page could not be found.")
@@ -735,47 +749,67 @@ class Handler(BaseHTTPRequestHandler):
         cache = "private" if gated else "public"
         # A 304 carries the policy too: a browser applies its headers to the copy it kept.
         policy = SANDBOX_CSP if app.manifest["sandbox"] else CSP
-        page = app.pages.get(rest or "index.html")
+        rel = rest or "index.html"
+        home = f"/{name}/"
+        next_path = signin.safe_next(home + rest)
+        if next_path == "/":
+            next_path = home
+        page = app.pages.get(rel)
         if page is not None:
             # Rendered from www/x.md when the folder was loaded, with the manifest it was loaded with.
-            back, followed = self._back(fallback=False)
-            link = back.encode("utf-8")
-            providers = self.host.providers
-            person = self._me() if providers else None
-            home = f"/{name}/"
-            target = signin.safe_next(home + rest)
-            account = account_controls(person, providers, target if target != "/" else home).encode("utf-8")
-            if followed or person is not None:
-                cache = "private"
+            back, controls, cache = self._pin_context(next_path, cache)
+            link, account = back.encode("utf-8"), controls.encode("utf-8")
             etag = page.etag(link, account)
             status, body = (304, b"") if self._holds(etag) else (200, page.served(link, account))
-            reply = Reply(status, body, HTML, headers=[("ETag", etag)], cache=cache, policy=policy).vary("Referer")
-            if providers:
-                reply.vary("Cookie")
-            raise reply
-        found = app.files.get(rest or "index.html")
+            reply = Reply(status, body, HTML, headers=[("ETag", etag)], cache=cache, policy=policy)
+            raise self._vary_pin_header(reply)
+        found = app.files.get(rel)
         if found is None:
             raise self._page_not_found(cache)
         file_path, content_type, etag = found
-        tag = [("ETag", etag)]
         try:
             with open(file_path, "rb") as handle:
                 current = file_tag(os.fstat(handle.fileno()))
-                # Only a file that is still there, and unchanged, is one a visitor can be said to hold.
-                held = current == etag and self._holds(etag)
-                body = b"" if held else handle.read()
+                if current == etag:
+                    raise self._pin_file(app, rel, next_path, handle, content_type, etag, cache, policy)
         except OSError:
             raise self._page_not_found(cache) from None
-        if current != etag:
-            # The file changed after the folder was loaded, so these bytes may
-            # belong to another manifest: an ordinary pin replaced by a page
-            # nobody has read must not go out as the ordinary pin's script.
-            # Load the folder again and answer from what it says now.
-            self.host.registry.expire(name)
-            if reloaded:
-                raise Reply(503, "This page is being updated. Try again in a moment.\n")
-            return self._route(method, path, reloaded=True)
-        raise Reply(304 if held else 200, body, content_type, headers=tag, cache=cache, policy=policy)
+        # A replacement may have a different manifest and sandbox policy. Load it first.
+        self.host.registry.expire(name)
+        if reloaded:
+            raise Reply(503, "This page is being updated. Try again in a moment.\n")
+        return self._route(method, path, reloaded=True)
+
+    def _pin_file(self, app, rel, next_path, handle, content_type, etag, cache, policy):
+        body = None
+        offset = None
+        if content_type == HTML:
+            if rel not in app.html_header_slots:
+                body = handle.read()
+                app.html_header_slots[rel] = masthead.slot(body)
+            offset = app.html_header_slots[rel]
+        sandbox = app.manifest["sandbox"]
+        if offset is not None:
+            if sandbox:
+                header = masthead.sandboxed(next_path, app.manifest["read"] == "people")
+            else:
+                back, account, cache = self._pin_context(next_path, cache)
+                spec = app.manifest
+                header = masthead.render(spec["title"], spec["description"], spec["published"], back, account)
+            fragment = header.encode("utf-8")
+            digest = hashlib.sha256(etag.encode("ascii") + b"\0" + fragment).hexdigest()
+            etag = f'"html-{digest}"'
+        held = self._holds(etag)
+        if held:
+            body = b""
+        else:
+            if body is None:
+                body = handle.read()
+            if offset is not None:
+                body = body[:offset] + fragment + body[offset + len(masthead.MARKER):]
+        reply = Reply(304 if held else 200, body, content_type,
+                      headers=[("ETag", etag)], cache=cache, policy=policy)
+        return self._vary_pin_header(reply) if offset is not None and not sandbox else reply
 
     # The data API. Every reply is JSON and none is cached.
 

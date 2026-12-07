@@ -249,9 +249,20 @@ markdown pages included. Hidden files, links and other types are skipped;
 Link to the pin's own files with relative addresses (`style.css`, not
 `/style.css`): the pin lives under `/<name>/`.
 
-A page written by hand in HTML, sandboxed or not, is served untouched and gets
-none of the board's [link back](#the-link-back), because the board cannot write
-into it. If such a page should have a way back, put a link of your own in it.
+A hand-written HTML page can include the board's header. Place this comment
+where the header belongs in the document body:
+
+```html
+<!-- corkboard:header -->
+```
+
+An ordinary pin gets the same header as a Markdown pin, including the `app.json`
+title and description, and the visitor's account controls. Link `/_host/theme.css`
+for the board's styling. A sandboxed pin gets a self-contained Corkboard navigation
+bar and, for a named-account pin, the Sign out confirmation link. Its own title
+and content belong to the page. The board fills the first include comment in the
+body, outside scripts, templates, and embedded content. Other HTML bytes are served
+as written.
 An HTML pin can also link to `/_host/signout?next=/my-pin/`. It opens a board
 page where the visitor can confirm sign-out or return to the pin. This link
 also works on sandboxed pins.

@@ -144,8 +144,8 @@ can also show a contextual return link from the request's `Referer`: "Back to
 default send another site only its origin, so a visitor from elsewhere usually
 returns to that site's front page; and the board's own `Referrer-Policy:
 no-referrer` means that moving between its own pages sends nothing. The page is
-still rendered once per change. Hand-written HTML pins supply their own
-navigation. The rules, the headers it sets and the cases where the referrer is
+still rendered once per change. An HTML pin can opt into the header with
+`<!-- corkboard:header -->` in its body. The rules, the headers it sets and the cases where the referrer is
 lost are in [Writing a pin](docs/writing-a-pin.md#the-link-back).
 
 ## The listing of pins

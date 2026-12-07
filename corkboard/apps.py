@@ -42,7 +42,7 @@ import threading
 import time
 
 from . import manifest as manifest_module
-from . import markdown
+from . import markdown, masthead
 from .manifest import APP_NAME, ManifestError
 
 MAX_MANIFEST_BYTES = 64 * 1024
@@ -91,6 +91,7 @@ class App:
         self.manifest = manifest
         self.files = files or {}
         self.pages = pages or {}  # served path: Page
+        self.html_header_slots = {}  # read lazily for ordinary files, once per loaded pin
         self.unrendered = unrendered or []  # (path under www/, why) for each .md not served
         self.facts = facts or {}  # the front page's frontmatter, as the JSON listing gives it: see _facts
         self.error = error
@@ -106,8 +107,8 @@ class Page:
         self.source = source
         self.body = body
         self.digest = hashlib.sha256(body).hexdigest()[:20]
-        link = markdown.LINK_AFTER.encode("utf-8")
-        account = markdown.ACCOUNT_AFTER.encode("utf-8")
+        link = masthead.LINK_AFTER.encode("utf-8")
+        account = masthead.ACCOUNT_AFTER.encode("utf-8")
         self.link_slot = body.index(link) + len(link)
         self.account_slot = body.index(account, self.link_slot) + len(account)
         self.findings = rendered.findings

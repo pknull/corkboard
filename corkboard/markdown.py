@@ -72,6 +72,8 @@ import re
 import unicodedata
 from bisect import bisect_left, bisect_right
 
+from . import masthead
+
 MAX_SOURCE_BYTES = 256 * 1024
 MAX_OUTPUT_BYTES = 2 * 1024 * 1024
 MAX_QUOTE_DEPTH = 3
@@ -166,22 +168,12 @@ DOCUMENT = """<!doctype html>
 <body>
 <main>
 <article>
-<header class="cb-pin-masthead">
-<div class="cb-pin-heading">
-<a href="/" class="cb-pin-board">Corkboard</a>
-<h1>{title}</h1>{summary}{date}
-</div>
-<div class="cb-pin-account"></div>
-</header>
+{header}
 {body}</article>
 </main>
 </body>
 </html>
 """
-# The server writes the optional return link after the board link, and the account controls in
-# their own slot. These markers occur in the host's template before any rendered body.
-LINK_AFTER = '<a href="/" class="cb-pin-board">Corkboard</a>\n'
-ACCOUNT_AFTER = '<div class="cb-pin-account">'
 
 
 class Unrenderable(ValueError):
@@ -243,10 +235,7 @@ def _quote(text, limit=40):
 
 def document(title, published, body, description=""):
     """The complete page apart from request-specific header content."""
-    summary = f'\n<p class="cb-pin-summary">{escape(description)}</p>' if description else ""
-    date = (f'\n<p class="cb-muted"><time datetime="{_attribute(published)}">{escape(published)}</time></p>'
-            if published else "")
-    return DOCUMENT.format(title=escape(title), summary=summary, date=date, body=body)
+    return DOCUMENT.format(title=escape(title), header=masthead.render(title, description, published), body=body)
 
 
 def address(raw, image=False, page="index.md"):

@@ -180,7 +180,8 @@ details > summary { font-family: var(--cb-font-sans); cursor: pointer; }
 
 /* The head of a page, as the board writes one for markdown: a rule under the
    title, and the date as a small label. */
-:where(body > main > article) > header {
+:where(body > main > article) > header,
+:where(.cb-pin-masthead:not(.cb-board-masthead)) {
   margin-bottom: var(--cb-space-6);
   padding-bottom: var(--cb-space-4);
   border-bottom: 1px solid var(--cb-border);
