@@ -344,6 +344,15 @@ class RefusalTests(SignInCase):
         self.assertNotIn("cb_session", headers.get("set-cookie", ""))
 
     def test_a_misbehaving_provider_never_signs_anyone_in(self):
+        loads = json.loads
+
+        def shallow(text, *args, **options):
+            # How deep is too deep differs between Pythons, and some read all that fits in a reply.
+            if isinstance(text, str) and text.count("[") > 1000:
+                raise RecursionError
+            return loads(text, *args, **options)
+
+        self.enterContext(mock.patch("json.loads", shallow))
         for failure in ("token-redirect", "token-garbage", "token-huge", "profile-redirect", "profile-deep"):
             self.fake.fail = failure
             location, note, _ = self.start()

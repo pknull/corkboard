@@ -437,7 +437,12 @@ class Handler(BaseHTTPRequestHandler):
         stream = self.rfile
         self.rfile = lines = _HeaderLines(stream)
         try:
-            return super().parse_request()
+            parsed = super().parse_request()
+            if parsed and not isinstance(self.headers, self.MessageClass):
+                # Newer Pythons hand a request without a version a bare {}, which
+                # has none of the methods the rest of this class reads headers with.
+                self.headers = self.MessageClass()
+            return parsed
         finally:
             self.rfile = stream
             self._bare_cr = lines.bare_cr
