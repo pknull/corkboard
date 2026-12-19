@@ -4,8 +4,11 @@ import contextlib
 import io
 import json
 import os
+from pathlib import Path
 import stat
+import subprocess
 import tarfile
+from types import SimpleNamespace
 from unittest import mock
 
 from corkboard import apps, put
@@ -15,6 +18,7 @@ from tests.support import TempDirCase, write_app
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STAND_IN = "a-stand-in-code"
 PAGE = "<h1>first</h1>"
+SOURCE = "author@desk.example:/pins/night-poll"
 
 
 def archive(members):
@@ -69,6 +73,14 @@ class PlaceTests(BoardCase):
         self.assertEqual(self.listing("apps.staging"), [])
         self.assertEqual(self.listing("apps.replaced"), [])
         self.assertTrue(any("placed notes" in line for line in self.said))
+
+    def test_a_protocol_one_archive_can_still_be_placed(self):
+        self.assertEqual(put.PROTOCOL, "2")
+        with mock.patch("sys.stdin", SimpleNamespace(buffer=pin())), contextlib.redirect_stdout(io.StringIO()):
+            status = main(["place", "--protocol", "1", "notes", self.board])
+        self.assertEqual(status, 0)
+        self.assertEqual(self.live(), PAGE)
+        self.assertNotIn("source", self.manifest())
 
     def test_replacing_keeps_the_version_it_replaced(self):
         self.place(pin(), stamp="t1")
@@ -183,6 +195,8 @@ class CodeTests(BoardCase):
 class PutTests(BoardCase):
     def setUp(self):
         super().setUp()
+        self.user = self.enterContext(mock.patch("getpass.getuser", return_value="author"))
+        self.enterContext(mock.patch("socket.gethostname", return_value="desk.example"))
         self.source = os.path.join(self.root, "source")
         self.folder = write_app(self.source, "notes", {"title": "T"}, {
             "index.html": PAGE, "sub/deep.txt": "deep", ".secret": "hidden", "sub/.also": "hidden"})
@@ -207,6 +221,70 @@ class PutTests(BoardCase):
         self.assertEqual(self.live(), PAGE)
         self.assertEqual(self.live(rel="www/sub/deep.txt"), "deep")
         self.assertIn("placed notes", out)
+
+    def test_put_fills_in_the_source_only_in_the_archive(self):
+        original = b'\xef\xbb\xbf{ "title": "T" }\r\n'
+        path = Path(self.folder, "app.json")
+        path.write_bytes(original)
+        stamp = path.stat().st_mtime_ns
+        here = os.path.relpath(self.folder)
+        status, out, err = self.run_put(here, "--to", self.board)
+        self.assertEqual((status, err), (0, ""))
+        expected = f"author@desk.example:{self.folder}"
+        self.assertEqual(self.manifest()["source"], expected)
+        self.assertIn('\n  "source": ', self.live(rel="app.json"))  # the owner reads this file on the board
+        self.assertEqual([line for line in out.splitlines() if line.startswith("source:")], [f"source: {expected}"])
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(path.stat().st_mtime_ns, stamp)
+
+    def test_a_manifest_with_a_source_is_sent_byte_for_byte(self):
+        original = ('\ufeff{ "title" : "T", "source" : "' + SOURCE + '" }\r\n').encode()
+        path = Path(self.folder, "app.json")
+        path.write_bytes(original)
+        status, out, err = self.run_put(self.folder, "--to", self.board)
+        self.assertEqual((status, err), (0, ""))
+        self.assertIn(f"source: {SOURCE}\n", out)
+        self.assertEqual(Path(self.apps, "notes", "app.json").read_bytes(), original)
+        self.assertEqual(path.read_bytes(), original)
+        self.user.assert_not_called()
+
+    def test_put_without_a_usable_source_still_publishes(self):
+        path = Path(self.folder, "app.json")
+        original = path.read_bytes()
+        for side_effect, user in ((OSError("no user"), None), (None, ""),
+                                  (None, "bad\nname"), (None, "bad\udcffname"), (None, "x" * 1024)):
+            with self.subTest(user_length=len(user or "")):
+                self.user.side_effect, self.user.return_value = side_effect, user
+                status, out, err = self.run_put(self.folder, "--to", self.board)
+                self.assertEqual((status, err), (0, ""))
+                self.assertIn("source: not recorded", out)
+                self.assertEqual(Path(self.apps, "notes", "app.json").read_bytes(), original)
+                self.assertEqual(path.read_bytes(), original)
+
+    def test_put_records_a_source_even_when_the_board_keeps_its_code(self):
+        self.place(archive({"app.json": "\ufeff" + json.dumps(CodeTests.CODED), "www/index.html": PAGE}))
+        code = self.manifest()["code"]
+        path = Path(self.folder, "app.json")
+        original = dict(CodeTests.CODED, code="another-stand-in")
+        path.write_text(json.dumps(original), encoding="utf-8")
+        status, out, err = self.run_put(self.folder, "--to", self.board)
+        self.assertEqual((status, err), (0, ""))
+        self.assertEqual(self.manifest()["source"], f"author@desk.example:{self.folder}")
+        self.assertEqual(self.manifest()["code"], code)
+        self.assertNotIn(code, out)
+        self.assertEqual(json.loads(path.read_bytes()), original)
+
+    def test_a_generated_source_does_not_crowd_out_the_held_code(self):
+        code = "x" * 128
+        held = json.dumps(dict(CodeTests.CODED, code=code), indent=2) + "\n"
+        write_app(self.apps, "notes", "\ufeff" + held)
+        Path(self.folder, "app.json").write_text(json.dumps(CodeTests.CODED), encoding="utf-8")
+        with mock.patch.object(apps, "MAX_MANIFEST_BYTES", len(held.encode()) + 3):
+            status, out, err = self.run_put(self.folder, "--to", self.board)
+        self.assertEqual((status, err), (0, ""))
+        self.assertIn("source: not recorded", out)
+        self.assertEqual(self.manifest()["code"], code)
+        self.assertNotIn("source", self.manifest())
 
     def test_only_the_manifest_and_the_pages_are_sent(self):
         self.run_put(self.folder, "--to", self.board)
@@ -302,10 +380,16 @@ class OverSshTests(PutTests):
 
     def test_a_board_speaking_another_version_is_told_apart(self):
         with mock.patch.object(put, "PROTOCOL", "0"):
-            status, _, err = self.over_ssh()   # this side says 0; the board's copy, a process of its own, says 1
+            status, _, err = self.over_ssh()
         self.assertEqual(status, put.WRONG_PROTOCOL)
         self.assertIn("differ", err)
         self.assertEqual(self.listing("apps"), [])
+
+    def test_a_protocol_one_board_tells_the_sender_to_deploy_the_same_copy(self):
+        self.fake_ssh('cat >/dev/null; case "$*" in *"--protocol 2"*) exit 3;; esac; exit 1')
+        status, _, err = self.over_ssh()
+        self.assertEqual(status, put.WRONG_PROTOCOL)
+        self.assertIn("deploy the same one there", err)
 
     def test_a_board_refusal_comes_back_as_a_failure(self):
         os.chmod(self.apps, 0o500)
@@ -313,3 +397,63 @@ class OverSshTests(PutTests):
         status, _, err = self.over_ssh()
         self.assertNotEqual(status, 0)
         self.assertEqual(self.listing("apps"), [])
+
+
+class SourceTests(BoardCase):
+    def setUp(self):
+        super().setUp()
+        write_app(self.apps, "notes", "\ufeff" + json.dumps(dict(CodeTests.CODED, source=SOURCE)),
+                  {"other.html": "no index"})
+        write_app(self.apps, "older", CodeTests.CODED)
+        write_app(self.apps, "broken", '{"' + STAND_IN + '": true, "title": "T"}')
+        write_app(self.apps, "unreadable", None)
+        Path(self.apps, "loose.txt").touch()
+
+    def run_source(self, *argv, board=None, env=None):
+        out, err = io.StringIO(), io.StringIO()
+        args = [*argv, "--to", board] if board is not None else argv
+        with mock.patch.dict(os.environ, {"CORKBOARD_BOARD": env or self.board}):
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                status = main(["source", *args])
+        self.assertNotIn(STAND_IN, out.getvalue() + err.getvalue())
+        return status, out.getvalue(), err.getvalue()
+
+    def test_a_named_pin_prints_only_its_source(self):
+        self.assertEqual(self.run_source("notes", board=self.board), (0, SOURCE + "\n", ""))
+
+    def test_listing_is_sorted_and_aligned_and_keeps_going_past_unreadable_pins(self):
+        status, out, err = self.run_source()
+        self.assertEqual((status, err), (0, ""))
+        self.assertEqual(out.splitlines(), ["broken      (cannot read app.json)",
+                                           f"notes       {SOURCE}",
+                                           "older       (not recorded)",
+                                           "unreadable  (cannot read app.json)"])
+
+    def test_a_named_pin_without_a_source_or_readable_manifest_fails(self):
+        for name, message in (("older", "not recorded"), ("missing", "no pin named"),
+                              ("unreadable", "cannot read app.json"), ("broken", "cannot read app.json")):
+            with self.subTest(name=name):
+                status, out, err = self.run_source(name)
+                self.assertEqual((status, out), (1, ""))
+                self.assertIn(message, err)
+
+    def test_bad_words_never_reach_ssh(self):
+        with mock.patch("subprocess.run") as run:
+            for name in ("../notes", "a/b", "two words", "x; echo board", "", "$(echo x)"):
+                status, out, err = self.run_source(name, board="desk.example:/srv/board")
+                self.assertEqual((status, out), (1, ""))
+                self.assertIn("pin's name", err)
+            status, out, err = self.run_source("notes", board="desk.example:/srv/board; echo x")
+            self.assertEqual((status, out), (1, ""))
+            self.assertIn("is not a board", err)
+            run.assert_not_called()
+
+    def test_ssh_runs_the_boards_copy_and_passes_its_status_and_output_back(self):
+        for args, remote, reply in (((), "source --to /srv/board", (0, f"notes  {SOURCE}\n", "")),
+                                    (("notes",), "source notes --to /srv/board", (0, SOURCE + "\n", "")),
+                                    (("older",), "source older --to /srv/board", (1, "", "older: not recorded\n"))):
+            with self.subTest(args=args), mock.patch("subprocess.run") as run:
+                run.return_value = subprocess.CompletedProcess([], *reply)
+                self.assertEqual(self.run_source(*args, env="desk.example:/srv/board"), reply)
+                self.assertEqual(run.call_args.args[0], ["ssh", "-o", "BatchMode=yes", "desk.example",
+                                                        f"env PYTHONPATH=/srv/board python3 -B -m corkboard {remote}"])

@@ -488,6 +488,13 @@ Nothing restarts.
   `apps.staging/` and `apps.replaced/` there; nothing runs as root. What is
   placed gets the same reach as `apps/` itself: whoever may read that folder
   may read the pin.
+- `put` records on the board where a pin came from: the `source` in its
+  `app.json`, or your user name, this machine and the folder's path if it has
+  none. `python3 -m corkboard source NAME` prints it, and without a name lists
+  every pin's. Visitors are never sent it
+  ([more](docs/writing-a-pin.md#where-a-pin-came-from)).
+- Deploy a new version to the board before putting pins from it. Pins put with
+  a `source` do not load on a version from before that key.
 - There is no upload over the web. A host that could rewrite its own pins
   would have to be trusted with far more than serving them.
 

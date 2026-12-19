@@ -20,9 +20,10 @@ MAX_COLLECTIONS = 8
 MAX_FIELDS = 32
 MAX_TEXT = 4000
 MAX_CHOICES = 100
+MAX_CODE = 128
 
 TOP_KEYS = ("title", "description", "read", "code", "write", "listed", "expires", "published", "sandbox",
-            "collections")
+            "source", "collections")
 COLLECTION_KEYS = ("max", "one_per_user", "unique", "parent", "max_per_parent", "unique_in_parent", "fields")
 FIELD_KEYS = {
     "text": ("type", "label", "required", "max", "multiline"),
@@ -187,6 +188,18 @@ def _check_parents(collections):
                 )
 
 
+def validate_source(value):
+    """Use the same text rules for a written source and one filled in by put.
+    A folder's name may hold bytes that are no text at all, which could not be
+    printed again."""
+    value = _text(value, "source", 1, 1024)
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ManifestError("source must be plain text") from None
+    return value
+
+
 def validate(raw):
     """Return the manifest in normal form, or raise ManifestError."""
     _keys(raw, "manifest", TOP_KEYS)
@@ -201,12 +214,13 @@ def validate(raw):
         "expires": _date(raw["expires"], "expires") if "expires" in raw else None,
         "published": _date(raw["published"], "published") if "published" in raw else None,
         "sandbox": _bool(raw.get("sandbox", False), "sandbox"),
+        "source": validate_source(raw["source"]) if "source" in raw else None,
         "collections": {},
     }
     if out["read"] == "code":
         if "code" not in raw:
             raise ManifestError("read is code, so a code is required")
-        out["code"] = _text(raw["code"], "code", 6, 128)
+        out["code"] = _text(raw["code"], "code", 6, MAX_CODE)
     elif "code" in raw:
         raise ManifestError(f"a code is set, but read is {out['read']}; set read to code or remove it")
     raw_collections = raw.get("collections", {})
@@ -229,5 +243,5 @@ def validate(raw):
 
 
 def public(manifest):
-    """The manifest as it may be sent to a page: everything except the code."""
-    return {key: value for key, value in manifest.items() if key != "code"}
+    """Leave private settings out of the manifest sent to a page."""
+    return {key: value for key, value in manifest.items() if key not in ("code", "source")}

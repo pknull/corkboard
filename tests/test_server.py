@@ -1,4 +1,5 @@
 import http.client
+import json
 import os
 import shutil
 import socket
@@ -7,6 +8,7 @@ import threading
 import unittest
 import urllib.parse
 
+from corkboard import signin
 from corkboard.server import Host, make_server
 from tests.support import TempDirCase, write_app
 
@@ -199,6 +201,36 @@ class PublicTests(ServerCase):
         self.assertEqual(status, 200)
         self.assertTrue(headers["content-type"].startswith("text/css"))
         self.assertTrue(body)
+
+
+class PrivateSourceTests(ServerCase):
+    host_options = {"config": {"public_url": "https://board.example", "admins": ["fake:900"], "providers": {}}}
+
+    def test_the_source_stays_off_the_wire_even_for_an_admin(self):
+        source = "editor@desk.example:/private-pins/shelf"
+        spec = {"title": "Private source shelf", "listed": True, "source": source, "write": "people",
+                "collections": {"notes": {"fields": {"text": {"type": "text"}}}}}
+        write_app(self.apps, "shelf", spec, {"index.html": "<h1>The shelf</h1>", "other.md": "# Other page"})
+        write_app(self.apps, "broken", spec, {"other.html": "no index"})
+        admin, token = self.host.accounts.sign_in("fake", "900", "Root")
+        self.assertTrue(self.host.is_admin(admin))
+        for cookie in (None, f"{signin.SESSION_COOKIE}={token}"):
+            for path, want, marker in (("/shelf/", 200, b"The shelf"),
+                                       ("/shelf/api/state", 200, b"Private source shelf"),
+                                       ("/", 200, b"Private source shelf"),
+                                       ("/_host/pins.json", 200, b"Private source shelf"),
+                                       ("/_host/people", 200, b"Private source shelf" if cookie else b"Sign in"),
+                                       ("/shelf/other.html", 200, b"Other page"),
+                                       ("/broken/", 503, b"unavailable"),
+                                       ("/shelf/app.json", 404, b"")):
+                with self.subTest(path=path, admin=bool(cookie)):
+                    status, headers, body = self.get(path, cookie)
+                    self.assertEqual(status, want)
+                    self.assertIn(marker, body)
+                    self.assertNotIn(source.encode(), body)
+                    self.assertNotIn(source, repr(headers))
+                    if path == "/shelf/api/state":
+                        self.assertNotIn("source", json.loads(body)["app"])
 
 
 class RawRequestTests(ServerCase):

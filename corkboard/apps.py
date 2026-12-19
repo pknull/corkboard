@@ -180,7 +180,20 @@ def _no_repeats(pairs):
     return seen
 
 
-def _read_manifest(app_dir):
+def manifest_data(raw):
+    """Read the original fields when a caller needs to rewrite the file."""
+    if len(raw) > MAX_MANIFEST_BYTES:
+        raise ManifestError("app.json is too large")
+    try:
+        return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_no_repeats)
+    except ManifestError:
+        raise
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        raise ManifestError("app.json is not valid JSON") from None
+
+
+def read_manifest(app_dir):
+    """Read a pin's settings without loading its pages."""
     path = os.path.join(app_dir, "app.json")
     try:
         if not stat.S_ISREG(os.lstat(path).st_mode):
@@ -189,14 +202,7 @@ def _read_manifest(app_dir):
             raw = handle.read(MAX_MANIFEST_BYTES + 1)
     except OSError:
         raise ManifestError("app.json is missing, unreadable or not a plain file") from None
-    if len(raw) > MAX_MANIFEST_BYTES:
-        raise ManifestError("app.json is too large")
-    try:
-        data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_no_repeats)
-    except ManifestError:
-        raise
-    except (UnicodeDecodeError, ValueError, RecursionError):
-        raise ManifestError("app.json is not valid JSON") from None
+    data = manifest_data(raw)
     try:
         return manifest_module.validate(data)
     except ManifestError as problem:
@@ -294,7 +300,7 @@ def load(name, app_dir, log, scanned=None):
         return App(name, signature, error=str(problem))
 
     try:
-        manifest = _read_manifest(app_dir)
+        manifest = read_manifest(app_dir)
     except ManifestError as problem:
         return failed(problem)
     if not complete:

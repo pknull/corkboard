@@ -337,6 +337,8 @@ def check(folder, data_dir=None, name=None):
         f"published: {spec['published'] or 'none'}",
         f"files:     {len(app.files)}, {size} bytes",
     ]
+    if spec["source"] is not None:
+        summary.append(f"source:    {spec['source']} (visitors do not see it)")
     summary += [f"page:      www/{page.source}, served as {served}: {_rendered(page.counts)}"
                 for served, page in sorted(app.pages.items())]
     summary += [f"field:     www/{page.source}: {key} = {_shown(value)}"

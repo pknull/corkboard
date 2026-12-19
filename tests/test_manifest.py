@@ -66,6 +66,7 @@ class ValidTests(unittest.TestCase):
         self.assertEqual(got["description"], "")
         self.assertIs(got["listed"], False)
         self.assertIsNone(got["expires"])
+        self.assertIsNone(got["source"])
         self.assertEqual(got["collections"], {})
         self.assertNotIn("code", got)
 
@@ -89,10 +90,18 @@ class ValidTests(unittest.TestCase):
         self.assertEqual(players["parent"], "tables")
         self.assertEqual(players["max_per_parent"], {"field": "seats"})
 
-    def test_public_view_never_carries_the_code(self):
-        got = manifest.public(manifest.validate(NIGHT_POLL))
+    def test_source_is_free_text_at_both_length_limits(self):
+        for source in ("x", "é" * 1024, "  drawer 3, folder A  "):
+            with self.subTest(length=len(source)):
+                self.assertEqual(manifest.validate(dict(NIGHT_POLL, source=source))["source"], source)
+
+    def test_public_view_never_carries_the_code_or_source(self):
+        source = "author@desk.example:/pins/night-poll"
+        got = manifest.public(manifest.validate(dict(NIGHT_POLL, source=source)))
         self.assertNotIn("code", got)
+        self.assertNotIn("source", got)
         self.assertNotIn("dice-and-tea", repr(got))
+        self.assertNotIn(source, repr(got))
         self.assertEqual(got["title"], NIGHT_POLL["title"])
 
     def test_input_is_not_modified(self):
@@ -136,6 +145,12 @@ class RejectTests(unittest.TestCase):
 
     def test_control_characters_in_title(self):
         self.refuse({"title": "bad\x00title"}, "title")
+
+    def test_source_must_be_plain_text_of_the_right_length(self):
+        for source in ("", "x" * 1025):
+            self.refuse(dict(NIGHT_POLL, source=source), "source must be 1 to 1024 characters")
+        for source in (None, 7, "a\x00b", "a\tb", "a\nb", "a\x7fb", "a\udcffb"):
+            self.refuse(dict(NIGHT_POLL, source=source), "source must be plain text")
 
     def test_write_signin_needs_a_collection(self):
         self.refuse({"title": "x", "write": "signin"}, "collection")

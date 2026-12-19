@@ -24,21 +24,25 @@ must be in the board's folder beside apps/ and no older than this one:
 
 import argparse
 import datetime
+import getpass
+import io
 import json
 import os
 import re
 import secrets
 import shutil
+import socket
 import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
 
+from . import apps
 from . import check as checker
-from .manifest import APP_NAME
+from .manifest import APP_NAME, MAX_CODE, ManifestError, validate_source
 
-PROTOCOL = "1"
+PROTOCOL = "2"
 MAX_MEMBERS = 2000
 MAX_BYTES = 1100 * 1024 * 1024  # 200 files of 5 MiB is all a pin can serve
 HOST = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._@-]{0,200}\Z")
@@ -62,6 +66,13 @@ def parse_board(text):
         raise Refused(f"{text!r} is not a board: give an absolute path of plain characters, "
                       "alone or after HOST:")
     return host, path
+
+
+def run_on_board(host, path, command, stdin=subprocess.DEVNULL):
+    """Run the board's own copy. The caller supplies only checked words."""
+    there = f"env PYTHONPATH={path} python3 -B -m corkboard {command}"
+    return subprocess.run(["ssh", "-o", "BatchMode=yes", host, there], stdin=stdin,
+                          capture_output=True, text=True, errors="replace")
 
 
 def _readable_as(folder, mode):
@@ -97,12 +108,17 @@ def _unpack(stream, into):
         raise Refused(f"what arrived could not be unpacked: {problem}") from None
 
 
+def _manifest_bytes(data):
+    """A manifest as the board keeps it once something has been filled in."""
+    return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8", "backslashreplace")
+
+
 def _settle_code(staged, live, new_code):
     """Put the code the board should hold into the staged manifest. Returns a
     line saying what happened to it, or None for a pin without one."""
     def manifest_of(folder):
         try:
-            with open(os.path.join(folder, "app.json"), encoding="utf-8") as handle:
+            with open(os.path.join(folder, "app.json"), encoding="utf-8-sig") as handle:
                 found = json.load(handle)
         except (OSError, ValueError):
             return {}
@@ -115,11 +131,10 @@ def _settle_code(staged, live, new_code):
         return None
     held = manifest_of(live)
     keep = (not new_code and held.get("read") == "code" and isinstance(held.get("code"), str)
-            and 6 <= len(held["code"]) <= 128)
+            and 6 <= len(held["code"]) <= MAX_CODE)
     incoming["code"] = held["code"] if keep else secrets.token_urlsafe(16)
-    with open(os.path.join(staged, "app.json"), "w", encoding="utf-8") as handle:
-        json.dump(incoming, handle, indent=2, ensure_ascii=False)
-        handle.write("\n")
+    with open(os.path.join(staged, "app.json"), "wb") as handle:
+        handle.write(_manifest_bytes(incoming))
     if keep:
         return "access code: kept as the board holds it"
     return ("access code: a new one, made on the board and not shown. Browsers that held an old one "
@@ -181,9 +196,34 @@ def place(board, name, stream, new_code=False, stamp=None, say=print):
         say(f"the version it replaced is kept as apps.replaced/{os.path.basename(kept)}")
 
 
-def pack(folder, target):
+def _with_source(raw, folder):
+    """Fill in the source in the archive while leaving the author's file alone."""
+    data = apps.manifest_data(raw)
+    if not isinstance(data, dict):
+        raise ManifestError("app.json must be an object")
+    if "source" in data:
+        return raw, validate_source(data["source"])
+    try:
+        user = getpass.getuser()
+        if not user:
+            return raw, None
+        source = validate_source(f"{user}@{socket.gethostname()}:{folder}")
+    except (OSError, ImportError, KeyError, ManifestError):
+        return raw, None
+    data["source"] = source
+    filled = _manifest_bytes(data)
+    if len(filled) > apps.MAX_MANIFEST_BYTES:
+        return raw, None
+    if data.get("read") == "code":
+        # The board may keep a code we cannot see. A JSON escape takes up to six bytes.
+        if len(_manifest_bytes(dict(data, code=""))) + 6 * MAX_CODE > apps.MAX_MANIFEST_BYTES:
+            return raw, None
+    return filled, source
+
+
+def pack(folder, target, *, record_source=False):
     """Write a pin's archive: its app.json and www/, without hidden files and
-    without following links."""
+    without following links. If recording the source, return the one sent."""
     def wanted(info):
         hidden = any(part.startswith(".") for part in info.name.split("/"))
         if hidden or not (info.isfile() or info.isdir()):
@@ -192,11 +232,22 @@ def pack(folder, target):
         info.uname = info.gname = ""
         return info
 
+    source = None
     with tarfile.open(fileobj=target, mode="w:gz") as archive:
         for part in ("app.json", "www"):
             path = os.path.join(folder, part)
-            if os.path.lexists(path):
+            if not os.path.lexists(path):
+                continue
+            if part == "app.json" and record_source:
+                info = archive.gettarinfo(path, arcname=part)
+                if info is not None and wanted(info) is not None and info.isfile():
+                    with open(path, "rb") as handle:
+                        raw, source = _with_source(handle.read(apps.MAX_MANIFEST_BYTES + 1), folder)
+                    info.size = len(raw)
+                    archive.addfile(info, io.BytesIO(raw))
+            else:
                 archive.add(path, arcname=part, filter=wanted)
+    return source
 
 
 def put(folder, board, name=None, new_code=False, say=print, complain=None):
@@ -213,33 +264,34 @@ def put(folder, board, name=None, new_code=False, say=print, complain=None):
     try:
         host, path = parse_board(board)
         with tempfile.TemporaryFile() as archive:
-            pack(folder, archive)
+            source = pack(folder, archive, record_source=True)
             archive.seek(0)
             if host is None:
                 place(path, name, archive, new_code=new_code, say=say)
-                return 0
-            # Every word here was checked to be plain, so none needs quoting.
-            there = (f"env PYTHONPATH={path} python3 -B -m corkboard place --protocol {PROTOCOL}"
-                     f"{' --new-code' if new_code else ''} {name} {path}")
-            done = subprocess.run(["ssh", "-o", "BatchMode=yes", host, there], stdin=archive,
-                                  capture_output=True, text=True, errors="replace")
-            status = done.returncode
-            for line in done.stdout.splitlines():
-                say(line)
-            for line in done.stderr.splitlines():
-                complain(line)
-    except Refused as refusal:
+                status = 0
+            else:
+                command = (f"place --protocol {PROTOCOL}"
+                           f"{' --new-code' if new_code else ''} {name} {path}")
+                done = run_on_board(host, path, command, stdin=archive)
+                status = done.returncode
+                for line in done.stdout.splitlines():
+                    say(line)
+                for line in done.stderr.splitlines():
+                    complain(line)
+    except (Refused, ManifestError) as refusal:
         complain(f"not placed: {refusal}")
         return 1
     except OSError as problem:
         complain(f"not placed: {problem}")
         return 1
-    if status == WRONG_PROTOCOL:
+    if status == 0:
+        say(f"source: {source}" if source is not None else "source: not recorded")
+    elif status == WRONG_PROTOCOL:
         complain("not placed: the board's copy of Corkboard and this one differ; deploy the same one there")
     elif status == 2 or status == 127:
         complain("not placed: the board could not take the pin. Its copy of Corkboard may be older than "
                  "this one, or not in the board's folder")
-    elif status != 0:
+    else:
         complain("not placed")
     return status
 
@@ -267,7 +319,7 @@ def main_place(argv):
     parser.add_argument("--protocol", default=PROTOCOL)
     parser.add_argument("--new-code", action="store_true")
     options = parser.parse_args(argv)
-    if options.protocol != PROTOCOL:
+    if options.protocol not in ("1", PROTOCOL):
         print("corkboard place: the sender speaks another version of this", file=sys.stderr)
         return WRONG_PROTOCOL
     try:

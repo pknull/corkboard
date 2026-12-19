@@ -55,6 +55,7 @@ and exits non-zero on any problem.
 | `expires` | `YYYY-MM-DD`. After that day (UTC) nothing can be added, changed or removed | never |
 | `published` | `YYYY-MM-DD`, a calendar date, which may be in the future. Shown as given beside the title on the index and under it on a markdown page | none |
 | `sandbox` | `true` for a page made elsewhere, served outside the site; see below. Needs `write: none` and no collections | `false` |
+| `source` | 1 to 1024 characters of plain text: where the pin is edited. Kept on the board and never sent to a visitor; see [Where a pin came from](#where-a-pin-came-from) | filled in by `put` |
 | `collections` | the data the pin stores, below | none |
 
 Unknown or repeated keys are refused. `write: signin` and `write: people` need
@@ -1068,6 +1069,8 @@ machine or one reached over ssh: it checks the folder, sends `app.json` and
 The board is named by `--to` or by the environment variable `CORKBOARD_BOARD`,
 never by the pin. The host notices within a second; nothing restarts.
 
+- **`put` records where the pin came from**, unless its `app.json` already
+  says: see [below](#where-a-pin-came-from).
 - **Before pinning**, run `check`. Where the board's data directory is at hand,
   add `--data DIR`: it also says whether records already collected still fit a
   changed manifest. Tightening a rule under existing records leaves them
@@ -1085,3 +1088,27 @@ never by the pin. The host notices within a second; nothing restarts.
   people stays until an admin clears it at `/_host/people`.
 - A pin that cannot be loaded answers 503 and the reason is in the host's log;
   the other pins are unaffected.
+
+### Where a pin came from
+
+A pin on the board is a copy. `source` in its `app.json` says where the
+original is kept, so that months later you know what to edit:
+
+```
+python3 -m corkboard source night-poll    # this pin's source
+python3 -m corkboard source               # every pin on the board, with its source
+```
+
+`--to` and `CORKBOARD_BOARD` name the board, as for `put`.
+
+- When `app.json` has no `source`, `put` sends one made of your user name, this
+  machine's name and the folder's full path, such as
+  `me@desk:/home/me/pins/night-poll`. Your own copy of `app.json` is not changed.
+- When the folder is built from something else, set `source` yourself, to the
+  thing you edit and not the folder a build writes. `put` sends it as written.
+- It is a note for you. Nothing reads it as an address or checks that it is
+  still there: it is as it was at the last `put`, so a source that has moved
+  since is out of date until the pin is put again.
+- No page, listing or data request carries it, whoever asks. It can be read by
+  whoever can read the pin's folder on the board, and it stays with the
+  versions kept in `apps.replaced/`.

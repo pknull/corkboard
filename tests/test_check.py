@@ -34,6 +34,14 @@ class CheckTests(TempDirCase):
         self.assertIn("read:      anyone\n", out)
         self.assertIn("write:     nobody", out)
         self.assertIn("listed:    yes", out)
+        self.assertNotIn("source:", out)
+
+    def test_source_is_shown_only_to_the_person_checking_the_pin(self):
+        source = "author@desk.example:/pins/shelf"
+        folder = write_app(self.apps, "shelf", {"title": "Shelf", "source": source})
+        code, out, err = self.run_check(folder)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(f"source:    {source} (visitors do not see it)\n", out)
 
     def test_problems_stop_it(self):
         cases = {
